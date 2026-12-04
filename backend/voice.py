@@ -1,0 +1,246 @@
+"""Tạo voice hàng loạt bằng edge-tts (miễn phí): mỗi cảnh -> scene_XXX.mp3 + scene_XXX.srt
+lưu trong media/{project_id}/audio/.
+
+Phụ đề được dựng từ mốc thời gian từng từ (WordBoundary) rồi gom thành các dòng ngắn dễ đọc,
+giữ nguyên dấu câu của lời thoại gốc.
+"""
+import asyncio
+import json
+import math
+import random
+import re
+import time
+import unicodedata
+
+import edge_tts
+
+import config
+import ff
+import project_store
+from jobs import BaseTask
+
+VOICES = [
+    {"id": "vi-VN-HoaiMyNeural", "label": "Hoài My (Nữ · Tiếng Việt)", "lang": "vi", "gender": "Female"},
+    {"id": "vi-VN-NamMinhNeural", "label": "Nam Minh (Nam · Tiếng Việt)", "lang": "vi", "gender": "Male"},
+    {"id": "en-US-JennyNeural", "label": "Jenny (Female · English US)", "lang": "en", "gender": "Female"},
+    {"id": "en-US-AriaNeural", "label": "Aria (Female · English US)", "lang": "en", "gender": "Female"},
+    {"id": "en-US-GuyNeural", "label": "Guy (Male · English US)", "lang": "en", "gender": "Male"},
+    {"id": "en-US-AndrewNeural", "label": "Andrew (Male · English US)", "lang": "en", "gender": "Male"},
+    {"id": "en-GB-SoniaNeural", "label": "Sonia (Female · English UK)", "lang": "en", "gender": "Female"},
+    {"id": "en-GB-RyanNeural", "label": "Ryan (Male · English UK)", "lang": "en", "gender": "Male"},
+]
+VOICE_IDS = {v["id"] for v in VOICES}
+
+MAX_WORDS_PER_CUE = 8
+MAX_CHARS_PER_CUE = 42
+PAUSE_BREAK = 0.35  # giây im lặng giữa 2 từ -> tách dòng phụ đề
+
+
+# --------------------------------------------------------------- phụ đề ---
+
+
+def _norm(w: str) -> str:
+    w = unicodedata.normalize("NFC", w).lower()
+    return re.sub(r"[^\w]", "", w)
+
+
+def _srt_time(t: float) -> str:
+    ms = max(0, round(t * 1000))
+    h, ms = divmod(ms, 3_600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def build_cues(text: str, words: list[tuple[float, float, str]], audio_dur: float) -> list[tuple[float, float, str]]:
+    """Gom các từ (start, end, word) thành dòng phụ đề; gắn lại dấu câu từ văn bản gốc."""
+    if not words:
+        return [(0.0, max(audio_dur, 0.5), " ".join(text.split()))]
+
+    tokens = text.split()
+    ti = 0
+    display: list[str] = []
+    for _, _, w in words:  # căn từ của TTS với token gốc (có dấu câu)
+        nw = _norm(w)
+        j = ti
+        while j < len(tokens) and j < ti + 4 and _norm(tokens[j]) != nw:
+            j += 1
+        if j < len(tokens) and j < ti + 4 and _norm(tokens[j]) == nw:
+            display.append(" ".join(tokens[ti:j + 1]) if j > ti and not any(_norm(t) for t in tokens[ti:j]) else tokens[j])
+            ti = j + 1
+        else:
+            display.append(w)
+
+    # 1) tách thành các câu/vế theo dấu câu hoặc khoảng lặng
+    phrases: list[list[int]] = [[]]
+    for k, (start, _, _) in enumerate(words):
+        cur = phrases[-1]
+        ends_clause = re.search(r"[.!?;:…,]$", display[cur[-1]]) if cur else None
+        if cur and (start - words[cur[-1]][1] > PAUSE_BREAK
+                    or (ends_clause and len(" ".join(display[x] for x in cur)) >= 12)):
+            phrases.append([])
+        phrases[-1].append(k)
+
+    # 2) vế quá dài -> chia thành n dòng có độ dài gần bằng nhau (tránh dòng mồ côi 1 từ)
+    cues: list[tuple[float, float, str]] = []
+    for ph in phrases:
+        lens = [len(display[k]) + 1 for k in ph]
+        total = sum(lens)
+        n = max(math.ceil(total / MAX_CHARS_PER_CUE), math.ceil(len(ph) / MAX_WORDS_PER_CUE))
+        target = total / n
+        chunk: list[int] = []
+        acc = 0.0
+        for k, ln in zip(ph, lens):
+            if chunk and acc + ln / 2 > target:
+                cues.append((words[chunk[0]][0], words[chunk[-1]][1], " ".join(display[x] for x in chunk)))
+                chunk, acc = [], 0.0
+            chunk.append(k)
+            acc += ln
+        if chunk:
+            cues.append((words[chunk[0]][0], words[chunk[-1]][1], " ".join(display[x] for x in chunk)))
+
+    # nối các cue liền nhau để chữ không nhấp nháy giữa các từ, kéo cue cuối tới hết audio
+    out = []
+    for i, (s, e, t) in enumerate(cues):
+        nxt = cues[i + 1][0] if i + 1 < len(cues) else max(e, audio_dur)
+        out.append((s, max(e, min(nxt, e + 0.6)) if i + 1 < len(cues) else nxt, t))
+    return out
+
+
+def cues_to_srt(cues: list[tuple[float, float, str]], offset: float = 0.0, start_index: int = 1) -> str:
+    return "".join(
+        f"{i}\n{_srt_time(s + offset)} --> {_srt_time(e + offset)}\n{t}\n\n"
+        for i, (s, e, t) in enumerate(cues, start=start_index)
+    )
+
+
+def parse_srt(srt: str) -> list[tuple[float, float, str]]:
+    def t(x: str) -> float:
+        h, m, rest = x.strip().split(":")
+        s, ms = rest.split(",")
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+
+    cues = []
+    for block in re.split(r"\n\s*\n", srt.strip()):
+        lines = block.strip().splitlines()
+        if len(lines) >= 3 and "-->" in lines[1]:
+            a, b = lines[1].split("-->")
+            cues.append((t(a), t(b), " ".join(lines[2:])))
+    return cues
+
+
+# ------------------------------------------------------------------ TTS ---
+
+
+async def synthesize(text: str, voice: str, rate: str) -> tuple[bytes, list[tuple[float, float, str]]]:
+    last_err: Exception | None = None
+    for attempt in range(1, config.TTS_MAX_RETRIES + 1):
+        try:
+            com = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
+            audio = bytearray()
+            words: list[tuple[float, float, str]] = []
+            async for ch in com.stream():
+                if ch["type"] == "audio":
+                    audio.extend(ch["data"])
+                elif ch["type"] == "WordBoundary":
+                    s = ch["offset"] / 1e7
+                    words.append((s, s + ch["duration"] / 1e7, ch["text"]))
+            if not audio:
+                raise RuntimeError("edge-tts không trả về audio")
+            return bytes(audio), words
+        except Exception as e:  # dịch vụ hay đóng kết nối tạm thời -> thử lại
+            last_err = e
+            if attempt < config.TTS_MAX_RETRIES:
+                await asyncio.sleep(1.5 * attempt + random.random())
+    raise RuntimeError(f"edge-tts thất bại sau {config.TTS_MAX_RETRIES} lần: {last_err}")
+
+
+class VoiceTask(BaseTask):
+    kind = "voice"
+    PRIVATE_SCENE_KEYS = ("text",)
+
+    def __init__(self, project_id: str | None, items: list[dict], voice: str, rate: int, concurrency: int):
+        super().__init__(project_id)
+        self.voice = voice
+        self.rate = f"{rate:+d}%"
+        self.concurrency = max(1, min(concurrency, 8))
+        self.audio_dir = self.out_dir / "audio"
+        self.audio_dir.mkdir(exist_ok=True)
+        self.scenes = {
+            it["index"]: {"index": it["index"], "text": it["text"], "status": "pending", "progress": 0,
+                          "audio_url": None, "srt_url": None, "duration": None, "error": None}
+            for it in items
+        }
+        # dọn audio cũ của các cảnh không còn trong danh sách (tránh bị ghép nhầm ở bước hậu kỳ)
+        keep = {f"scene_{i:03d}" for i in self.scenes}
+        for f in self.audio_dir.glob("scene_*.*"):
+            if f.stem not in keep:
+                f.unlink(missing_ok=True)
+        (self.audio_dir / "narration.json").write_text(
+            json.dumps({"voice": voice, "rate": self.rate, "items": items}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        project_store.ensure_project(self.project_id)
+        project_store.save_narrations(self.project_id, items, voice)
+
+    def to_dict(self) -> dict:
+        return {**super().to_dict(), "voice": self.voice, "rate": self.rate}
+
+    async def _process(self, scene: dict, sem: asyncio.Semaphore, slots: asyncio.Queue) -> bool:
+        index, text = scene["index"], scene["text"]
+        async with sem:
+            worker = await slots.get()
+            try:
+                self.patch_scene(index, status="processing", progress=10, error=None,
+                                 audio_url=None, srt_url=None, duration=None)
+                self.log(f"[Luồng {worker}] Đọc cảnh #{index} ({len(text.split())} từ)...")
+                t0 = time.monotonic()
+                audio, words = await synthesize(text, self.voice, self.rate)
+                self.patch_scene(index, progress=70)
+                name = f"scene_{index:03d}"
+                mp3 = self.audio_dir / f"{name}.mp3"
+                mp3.write_bytes(audio)
+                dur = await asyncio.to_thread(ff.probe_duration, mp3)
+                cues = build_cues(text, words, dur)
+                srt = self.audio_dir / f"{name}.srt"
+                srt.write_text(cues_to_srt(cues), encoding="utf-8")
+                project_store.set_scene_audio(self.project_id, index, mp3, srt, round(dur, 2))
+                v = int(time.time())  # chống cache trình duyệt khi tạo lại
+                self.patch_scene(
+                    index, status="done", progress=100, duration=round(dur, 2),
+                    audio_url=f"/media/{self.project_id}/audio/{name}.mp3?v={v}",
+                    srt_url=f"/media/{self.project_id}/audio/{name}.srt?v={v}",
+                )
+                self.log(f"[Luồng {worker}] Xong cảnh #{index}: {dur:.1f}s audio, {len(cues)} dòng phụ đề "
+                         f"({time.monotonic() - t0:.1f}s)", "success")
+                return True
+            except asyncio.CancelledError:
+                self.patch_scene(index, status="pending", progress=0)
+                raise
+            except Exception as e:
+                msg = str(e) or e.__class__.__name__
+                self.patch_scene(index, status="error", progress=0, error=msg[:200])
+                self.log(f"[Luồng {worker}] Cảnh #{index} thất bại: {msg}", "error")
+                return False
+            finally:
+                slots.put_nowait(worker)
+
+    async def _run(self) -> None:
+        self.log(f"Tạo voice {len(self.scenes)} cảnh · giọng {self.voice} · tốc độ {self.rate} · "
+                 f"{self.concurrency} luồng · project {self.project_id}")
+        sem = asyncio.Semaphore(self.concurrency)
+        slots: asyncio.Queue = asyncio.Queue()
+        for i in range(1, self.concurrency + 1):
+            slots.put_nowait(i)
+        self._tasks = [asyncio.create_task(self._process(s, sem, slots)) for s in self.scenes.values()]
+        results = await asyncio.gather(*self._tasks, return_exceptions=True)
+        ok = sum(1 for r in results if r is True)
+        failed = sum(1 for r in results if r is False)
+        if self._stopped:
+            self.log(f"Đã dừng. Thành công {ok}, lỗi {failed}, bỏ dở {len(results) - ok - failed}.", "warn")
+            self.set_status("stopped")
+        else:
+            total = sum(s["duration"] or 0 for s in self.scenes.values())
+            self.log(f"Hoàn tất voice: {ok} thành công, {failed} lỗi · tổng {total:.1f}s audio.",
+                     "success" if failed == 0 else "warn")
+            self.set_status("done")
