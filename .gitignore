@@ -23,3 +23,8 @@ backend/media/
 Thumbs.db
 .vscode/
 .idea/
+
+# Khoá ký JWT sinh tự động
+backend/.jwt_secret
+.jwt_secret
+.pytest_cache/
