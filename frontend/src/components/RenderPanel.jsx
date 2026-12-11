@@ -2,14 +2,16 @@ import { useEffect, useState } from 'react'
 import {
   Clapperboard, Play, Square, RefreshCw, Download, Captions, Move, Layers, Film,
   Image as ImageIcon, Music, CheckCircle2, AlertTriangle, RectangleHorizontal, RectangleVertical, Wand2,
+  Scissors, Shuffle, Type, Sparkles, Vibrate, AudioLines, Timer, Zap, ChevronsRight, Flame, FolderOpen,
 } from 'lucide-react'
+import { api } from '../api'
 import ConsoleLog from './ConsoleLog'
 import ProjectPicker from './ProjectPicker'
 import { Segmented } from './PromptForm'
 import { StatusBadge } from './SceneGrid'
 import { STATUS } from '../hooks/useJobRunner'
 import { usePersistentState, useTask } from '../hooks/useTask'
-import { fetchProject } from '../hooks/useProjects'
+import { downloadName, fetchProject } from '../hooks/useProjects'
 
 function Toggle({ checked, onChange, disabled, icon: Icon, label, hint }) {
   return (
@@ -38,6 +40,43 @@ function Toggle({ checked, onChange, disabled, icon: Icon, label, hint }) {
 
 const PLACEHOLDER = '$ Sẵn sàng. Chọn project rồi nhấn "Ghép Video".'
 
+// Các hiệu ứng "Viral Shorts" — mỗi mục một công tắc (tắt hết = cách ghép video cũ)
+const VIRAL = [
+  { key: 'shots', icon: Scissors, label: 'Chia nhỏ cảnh thành shot', hint: 'Cảnh > 3s tách shot 1,5–2,5s: cận mặt, toàn cảnh, lia ngang, zoom nhanh' },
+  { key: 'transitions', icon: Shuffle, label: 'Chuyển cảnh theo cảm xúc', hint: 'Flash trắng, glitch, zoom-blur, whip pan, fade đen (xfade)' },
+  { key: 'viral_subs', icon: Type, label: 'Phụ đề kiểu viral', hint: '2–4 chữ mỗi lần, chữ to viền đen, tô vàng từ khoá', needsSubs: true },
+  { key: 'fx', icon: Sparkles, label: 'Hiệu ứng nền', hint: 'Film grain, vignette, letterbox nhẹ, lớp bụi/mưa (screen)' },
+  { key: 'shake', icon: Vibrate, label: 'Camera shake + punch-in', hint: 'Rung máy và zoom 1,1x ở câu hook và câu twist' },
+  { key: 'audio_mix', icon: AudioLines, label: 'Nhạc nền + SFX', hint: 'Nhạc tự giảm ~15 dB khi có giọng; whoosh khi chuyển cảnh, boom ở hook/twist' },
+  { key: 'trim_silence', icon: Timer, label: 'Cắt khoảng lặng, giữ < 60s', hint: 'Bỏ lặng đầu/cuối mỗi câu; quá 60s thì tăng tốc giọng tối đa 1,15x' },
+  { key: 'hook_frame', icon: Zap, label: 'Hook frame', hint: '0,5s đầu không fade: ảnh mạnh nhất + chữ hook lớn' },
+  { key: 'progress_bar', icon: ChevronsRight, label: 'Thanh tiến trình', hint: 'Thanh mỏng chạy dọc mép trên video' },
+]
+const VIRAL_KEYS = VIRAL.map((v) => v.key)
+
+function AssetSelect({ label, value, onChange, options, emptyLabel, disabled }) {
+  return (
+    <label className="block">
+      <span className="flex items-center gap-1.5 text-[11px] text-zinc-500 mb-1">
+        <FolderOpen className="size-3" /> {label}
+      </span>
+      <select
+        value={value ?? '__none__'}
+        onChange={(e) => onChange(e.target.value === '__none__' ? null : e.target.value)}
+        disabled={disabled}
+        className="input text-xs disabled:opacity-60"
+      >
+        <option value="__none__">{emptyLabel}</option>
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`
 
 export default function RenderPanel({ projectId, setProjectId, projectsApi, active, onChanged }) {
@@ -46,10 +85,35 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
     subtitles: true,
     motion: true,
     concurrency: 2,
+    ...Object.fromEntries(VIRAL_KEYS.map((k) => [k, false])),
+    music_dir: null,
+    sfx_dir: null,
   })
+  const [assets, setAssets] = useState({ music: [], sfx: [], overlays: [] })
   const [detail, setDetail] = useState(null)
   const task = useTask()
   const set = (k) => (v) => setCfg((c) => ({ ...c, [k]: v }))
+
+  useEffect(() => {
+    api('/api/render/assets')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setAssets(d))
+      .catch(() => {})
+  }, [active])
+
+  const viralOn = VIRAL_KEYS.filter((k) => cfg[k]).length
+  const isPreset = viralOn === VIRAL_KEYS.length && cfg.aspect === '9:16' && cfg.subtitles
+  // Preset "Viral Shorts": bật sẵn mọi hiệu ứng + khung dọc 9:16
+  const applyPreset = () =>
+    setCfg((c) => ({
+      ...c,
+      ...Object.fromEntries(VIRAL_KEYS.map((k) => [k, true])),
+      aspect: '9:16',
+      subtitles: true,
+      motion: true,
+      music_dir: c.music_dir ?? assets.music[0]?.id ?? null,
+    }))
+  const clearViral = () => setCfg((c) => ({ ...c, ...Object.fromEntries(VIRAL_KEYS.map((k) => [k, false])) }))
 
   // đổi dự án -> bỏ tiến độ / video của lần ghép trước (thuộc dự án khác)
   useEffect(() => {
@@ -94,6 +158,9 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
       subtitles: cfg.subtitles,
       motion: cfg.motion,
       concurrency: cfg.concurrency,
+      ...Object.fromEntries(VIRAL_KEYS.map((k) => [k, !!cfg[k] && (k !== 'viral_subs' || cfg.subtitles)])),
+      music_dir: cfg.audio_mix ? cfg.music_dir ?? null : null,
+      sfx_dir: cfg.audio_mix ? cfg.sfx_dir ?? null : null,
     })
 
   return (
@@ -190,6 +257,76 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
               label="Hiệu ứng zoom / pan (Ken Burns)"
               hint="Ảnh tĩnh tự zoom vào, zoom ra, lia trái/phải luân phiên"
             />
+          </div>
+
+          <div className="rounded-lg border border-violet-500/30 bg-violet-500/5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-violet-500/20">
+              <span className="flex items-center gap-1.5 text-sm font-semibold text-violet-300 whitespace-nowrap">
+                <Flame className="size-3.5" /> Viral Shorts
+                <span className="text-[11px] font-normal text-zinc-500">
+                  {viralOn}/{VIRAL_KEYS.length} bật
+                </span>
+              </span>
+              <div className="flex gap-1.5 whitespace-nowrap">
+                {viralOn > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearViral}
+                    disabled={task.running}
+                    className="px-2 h-6 rounded text-[11px] text-zinc-400 hover:text-zinc-200 bg-zinc-800 disabled:opacity-40"
+                  >
+                    Tắt hết
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={applyPreset}
+                  disabled={task.running || isPreset}
+                  title="Bật sẵn tất cả hiệu ứng + khung dọc 9:16"
+                  className="px-2 h-6 rounded text-[11px] font-semibold text-white bg-violet-600 hover:bg-violet-500 disabled:opacity-50"
+                >
+                  {isPreset ? '✓ Đã bật preset' : 'Bật preset'}
+                </button>
+              </div>
+            </div>
+            <div className="p-3 space-y-3">
+              {VIRAL.map((v) => (
+                <Toggle
+                  key={v.key}
+                  checked={!!cfg[v.key] && (!v.needsSubs || cfg.subtitles)}
+                  onChange={set(v.key)}
+                  disabled={task.running || (v.needsSubs && !cfg.subtitles)}
+                  icon={v.icon}
+                  label={v.label}
+                  hint={v.needsSubs && !cfg.subtitles ? 'Cần bật "Chèn phụ đề" ở trên' : v.hint}
+                />
+              ))}
+              {cfg.audio_mix && (
+                <div className="grid grid-cols-1 gap-2 pt-1">
+                  <AssetSelect
+                    label="Thư mục nhạc nền"
+                    value={cfg.music_dir}
+                    onChange={set('music_dir')}
+                    options={assets.music}
+                    emptyLabel="Không dùng nhạc"
+                    disabled={task.running}
+                  />
+                  <AssetSelect
+                    label="Thư mục SFX"
+                    value={cfg.sfx_dir}
+                    onChange={set('sfx_dir')}
+                    options={assets.sfx}
+                    emptyLabel="SFX tổng hợp sẵn"
+                    disabled={task.running}
+                  />
+                  {assets.music.length === 0 && (
+                    <p className="text-[11px] text-amber-400/90">
+                      Chưa có nhạc: chép file .mp3 vào <span className="font-mono">backend/assets/music/&lt;tên thư mục&gt;/</span>
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           <div>
@@ -295,6 +432,10 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
                     </span>
                     <span>{task.result.size_mb} MB</span>
                     <span>{task.result.scenes} cảnh</span>
+                    {task.result.tempo > 1 && <span>giọng {task.result.tempo}x</span>}
+                    {task.result.effects?.length > 0 && (
+                      <span className="text-violet-400">Viral: {task.result.effects.length} hiệu ứng</span>
+                    )}
                   </>
                 ) : (
                   <span>final_video.mp4 (lần ghép trước)</span>
@@ -304,7 +445,7 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
                 {srtUrl && (
                   <a
                     href={srtUrl}
-                    download="final_video.srt"
+                    download={downloadName(detail?.title, projectId, 'srt')}
                     className="flex items-center gap-1.5 px-3 h-9 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm"
                   >
                     <Captions className="size-4" /> Phụ đề (.srt)
@@ -312,7 +453,7 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
                 )}
                 <a
                   href={videoUrl}
-                  download="final_video.mp4"
+                  download={downloadName(detail?.title, projectId, 'mp4')}
                   className="flex items-center gap-2 px-4 h-9 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
                 >
                   <Download className="size-4" /> Tải Video (.mp4)

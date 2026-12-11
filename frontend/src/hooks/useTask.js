@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, wsUrl } from '../api'
 
 /*
  * Hook chung cho các tác vụ nền của backend (Voice, Ghép video):
@@ -68,7 +69,7 @@ export function useTask() {
       setRunning(true)
       let data
       try {
-        const res = await fetch(url, {
+        const res = await api(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -82,8 +83,7 @@ export function useTask() {
         return null
       }
       jobIdRef.current = data.job_id
-      const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-      const ws = new WebSocket(`${proto}://${location.host}/ws/jobs/${data.job_id}`)
+      const ws = new WebSocket(wsUrl(`/ws/jobs/${data.job_id}`))
       wsRef.current = ws
       ws.onmessage = (e) => {
         const msg = JSON.parse(e.data)
@@ -114,7 +114,7 @@ export function useTask() {
     if (!running || !jobIdRef.current) return
     log('Đang gửi yêu cầu dừng...', 'warn')
     try {
-      await fetch(`/api/jobs/${jobIdRef.current}/stop`, { method: 'POST' })
+      await api(`/api/jobs/${jobIdRef.current}/stop`, { method: 'POST' })
     } catch {
       wsRef.current?.close()
     }

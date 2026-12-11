@@ -3,6 +3,7 @@ import { parsePrompts } from '../hooks/useJobRunner'
 
 export const MODELS = {
   image: [
+    { id: 'cf-flux-schnell', label: '☁️ FLUX.1 Schnell (Cloudflare)' },
     { id: 'flux-schnell', label: '⚡ FLUX.1 Schnell (Hugging Face)' },
     { id: 'mock-image', label: 'Mock (Giả lập ảnh)' },
     { id: 'flux-pro', label: 'FLUX Pro (Pollinations)' },

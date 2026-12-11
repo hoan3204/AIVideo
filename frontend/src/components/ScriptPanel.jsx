@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import {
   Wand2, Loader2, Languages, Palette, ListOrdered, ArrowRightLeft, Copy, Check, Trash2,
-  FileText, AlertTriangle, Sparkles, Mic, Image as ImageIcon,
+  FileText, AlertTriangle, Sparkles, Mic, Image as ImageIcon, ClipboardPaste, UserRound,
 } from 'lucide-react'
+import ImportScriptModal from './ImportScriptModal'
 import { Segmented } from './PromptForm'
 import { apiError } from '../hooks/useTask'
+import { api } from '../api'
 
 const FALLBACK_STYLES = [
   { id: 'storytelling', label: 'Kể chuyện' },
@@ -21,16 +23,43 @@ const IDEAS = [
   'Câu chuyện về chú mèo đi lạc tìm đường về nhà giữa thành phố lớn',
 ]
 
-export default function ScriptPanel({ form, setForm, script, setScript, onTransfer }) {
+// Nguồn sinh kịch bản (backend: Gemini -> Groq -> Cloudflare -> Mock; "import" = dán JSON tự viết)
+const SOURCE_LABEL = {
+  gemini: 'Gemini',
+  groq: 'Groq AI',
+  cloudflare: 'Cloudflare AI',
+  mock: 'Mock',
+  import: 'Manual / Claude Import',
+}
+const ENGINE_LABEL = {
+  gemini: 'Google Gemini',
+  groq: 'Groq AI',
+  cloudflare: 'Cloudflare AI',
+  mock: 'Chế độ Mock',
+}
+
+const MIN_SCENES = 1
+const MAX_SCENES = 30 // khớp với giới hạn backend (schemas.py: le=30)
+const SCENE_PRESETS = [3, 5, 8, 10, 15, 20]
+
+const clampScenes = (v) => {
+  const n = Math.round(Number(v))
+  if (!Number.isFinite(n) || n < MIN_SCENES) return MIN_SCENES
+  return Math.min(n, MAX_SCENES)
+}
+
+export default function ScriptPanel({ form, setForm, script, setScript, onTransfer, onImported }) {
   const [styles, setStyles] = useState(FALLBACK_STYLES)
   const [engine, setEngine] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [copied, setCopied] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }))
+  const numScenes = clampScenes(form.numScenes)
 
   useEffect(() => {
-    fetch('/api/script/options')
+    api('/api/script/options')
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((d) => {
         setStyles(d.styles)
@@ -43,12 +72,12 @@ export default function ScriptPanel({ form, setForm, script, setScript, onTransf
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/script', {
+      const res = await api('/api/script', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           topic: form.topic,
-          num_scenes: form.numScenes,
+          num_scenes: numScenes,
           language: form.language,
           style: form.style,
         }),
@@ -70,11 +99,34 @@ export default function ScriptPanel({ form, setForm, script, setScript, onTransf
       scenes: s.scenes.filter((_, k) => k !== i).map((sc, k) => ({ ...sc, scene_number: k + 1 })),
     }))
 
+  // Sửa nhân vật cố định -> thay luôn đoạn mô tả đó bên trong mọi image_prompt (giữ khuôn mặt đồng nhất)
+  const setCharacterSheet = (next) =>
+    setScript((s) => {
+      const prev = (s.character_sheet || '').trim()
+      const value = next.replace(/\s*\n\s*/g, ' ')
+      const trimmed = value.trim()
+      return {
+        ...s,
+        character_sheet: value,
+        scenes:
+          prev && trimmed
+            ? s.scenes.map((sc) => ({ ...sc, image_prompt: sc.image_prompt.split(prev).join(trimmed) }))
+            : s.scenes,
+      }
+    })
+
   const copyJson = async () => {
-    const { title, scenes } = script
-    await navigator.clipboard.writeText(JSON.stringify({ title, scenes }, null, 2))
+    const { title, character_sheet, scenes } = script
+    await navigator.clipboard.writeText(JSON.stringify({ title, character_sheet, scenes }, null, 2))
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
+  }
+
+  // Kịch bản dán từ JSON đã được backend lưu nháp vào SQLite (nguồn "import")
+  const handleImported = (data) => {
+    setScript(data)
+    setError(null)
+    onImported?.(data)
   }
 
   const scenes = script?.scenes ?? []
@@ -91,10 +143,10 @@ export default function ScriptPanel({ form, setForm, script, setScript, onTransf
           {engine && (
             <span
               className={`normal-case tracking-normal font-medium ${
-                engine === 'gemini' ? 'text-emerald-400' : engine === 'mock' ? 'text-amber-400' : 'text-red-400'
+                engine === 'mock' ? 'text-amber-400' : ENGINE_LABEL[engine] ? 'text-emerald-400' : 'text-red-400'
               }`}
             >
-              {engine === 'gemini' ? 'Google Gemini' : engine === 'mock' ? 'Chế độ Mock' : 'Backend offline'}
+              {ENGINE_LABEL[engine] || 'Backend offline'}
             </span>
           )}
         </div>
@@ -128,12 +180,54 @@ export default function ScriptPanel({ form, setForm, script, setScript, onTransf
             <label className="field-label">
               <ListOrdered className="size-3.5" /> Số lượng cảnh
             </label>
-            <Segmented
-              value={form.numScenes}
-              onChange={set('numScenes')}
-              disabled={loading}
-              options={[5, 10, 20].map((n) => ({ value: n, label: `${n} cảnh` }))}
-            />
+            <div className="flex items-center gap-2">
+              <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-md">
+                <button
+                  type="button"
+                  disabled={loading || numScenes <= MIN_SCENES}
+                  onClick={() => set('numScenes')(numScenes - 1)}
+                  className="size-8 text-zinc-400 hover:text-zinc-100 disabled:opacity-40"
+                >
+                  −
+                </button>
+                <input
+                  type="number"
+                  min={MIN_SCENES}
+                  max={MAX_SCENES}
+                  value={form.numScenes}
+                  disabled={loading}
+                  onChange={(e) => set('numScenes')(e.target.value === '' ? '' : Number(e.target.value))}
+                  onBlur={() => set('numScenes')(numScenes)}
+                  className="w-12 h-8 bg-transparent text-center text-sm font-semibold text-zinc-100 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                />
+                <button
+                  type="button"
+                  disabled={loading || numScenes >= MAX_SCENES}
+                  onClick={() => set('numScenes')(numScenes + 1)}
+                  className="size-8 text-zinc-400 hover:text-zinc-100 disabled:opacity-40"
+                >
+                  +
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {SCENE_PRESETS.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => set('numScenes')(n)}
+                    className={`px-2 py-1 rounded text-[11px] font-medium transition disabled:opacity-50 ${
+                      numScenes === n ? 'bg-violet-600 text-white' : 'bg-zinc-800/80 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="mt-1 text-[11px] text-zinc-600">
+              Nhập số bất kỳ từ {MIN_SCENES} đến {MAX_SCENES} cảnh.
+            </p>
           </div>
 
           <div>
@@ -191,30 +285,48 @@ export default function ScriptPanel({ form, setForm, script, setScript, onTransf
         <div className="panel-header">
           <span className="flex items-center gap-2 min-w-0">
             <FileText className="size-3.5 shrink-0" />
-            <span className="truncate">{script?.title ? script.title : 'Kịch bản'}</span>
+            <span className="truncate min-w-12" title={script?.title || undefined}>
+              {script?.title ? script.title : 'Kịch bản'}
+            </span>
             {script && (
-              <span className="normal-case tracking-normal font-medium text-violet-400 shrink-0">
-                {scenes.length} cảnh · {script.source === 'gemini' ? 'Gemini' : 'Mock'}
+              <span
+                className="normal-case tracking-normal font-medium text-violet-400 truncate"
+                title={`${scenes.length} cảnh · ${SOURCE_LABEL[script.source] || 'Mock'}`}
+              >
+                {scenes.length} cảnh · {SOURCE_LABEL[script.source] || 'Mock'}
               </span>
             )}
           </span>
-          {script && (
-            <div className="flex items-center gap-2 normal-case tracking-normal shrink-0">
-              <button
-                onClick={copyJson}
-                className="flex items-center gap-1.5 px-2.5 h-7 rounded-md text-zinc-300 bg-zinc-800 hover:bg-zinc-700 font-medium"
-              >
-                {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />} JSON
-              </button>
-              <button
-                onClick={() => onTransfer(script)}
-                disabled={!canTransfer}
-                className="flex items-center gap-1.5 px-3 h-7 rounded-md bg-violet-600 hover:bg-violet-500 text-white font-semibold disabled:opacity-40"
-              >
-                <ArrowRightLeft className="size-3.5" /> Chuyển toàn bộ sang Tạo Ảnh/Video
-              </button>
-            </div>
-          )}
+          <div className="flex items-center gap-2 normal-case tracking-normal shrink-0">
+            <button
+              onClick={() => setImportOpen(true)}
+              disabled={loading}
+              title="Dán JSON Kịch Bản — nạp kịch bản tự viết (VD: từ Claude Web)"
+              aria-label="Dán JSON Kịch Bản"
+              className="flex items-center gap-1.5 px-2.5 h-7 rounded-md text-zinc-300 bg-zinc-800 hover:bg-zinc-700 font-medium disabled:opacity-40"
+            >
+              <ClipboardPaste className="size-3.5" />
+              {/* màn hẹp + đã có kịch bản: chỉ hiện icon để tiêu đề không bị che */}
+              <span className={script ? 'hidden 2xl:inline' : ''}>Dán JSON Kịch Bản</span>
+            </button>
+            {script && (
+              <>
+                <button
+                  onClick={copyJson}
+                  className="flex items-center gap-1.5 px-2.5 h-7 rounded-md text-zinc-300 bg-zinc-800 hover:bg-zinc-700 font-medium"
+                >
+                  {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />} JSON
+                </button>
+                <button
+                  onClick={() => onTransfer(script)}
+                  disabled={!canTransfer}
+                  className="flex items-center gap-1.5 px-3 h-7 rounded-md bg-violet-600 hover:bg-violet-500 text-white font-semibold disabled:opacity-40"
+                >
+                  <ArrowRightLeft className="size-3.5" /> Chuyển toàn bộ sang Tạo Ảnh/Video
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
@@ -234,7 +346,31 @@ export default function ScriptPanel({ form, setForm, script, setScript, onTransf
               <div>
                 <FileText className="size-10 mx-auto mb-3 text-zinc-700" />
                 <p className="text-sm">Chưa có kịch bản</p>
-                <p className="text-xs mt-1">Nhập ý tưởng ở bên trái rồi nhấn "Tạo kịch bản".</p>
+                <p className="text-xs mt-1">Nhập ý tưởng ở bên trái rồi nhấn "Tạo kịch bản",</p>
+                <p className="text-xs mt-0.5">hoặc bấm "Dán JSON Kịch Bản" để nạp kịch bản tự viết.</p>
+              </div>
+            </div>
+          )}
+
+          {script && (
+            <div className="rounded-lg border border-violet-500/30 bg-violet-500/5">
+              <div className="flex items-center justify-between px-3 h-8 border-b border-violet-500/20">
+                <span className="flex items-center gap-1.5 text-sm font-semibold text-violet-300">
+                  <UserRound className="size-3.5" /> Nhân vật cố định (character_sheet)
+                </span>
+                <span className="text-[11px] text-zinc-500">Tiếng Anh · dùng chung cho mọi prompt ảnh</span>
+              </div>
+              <div className="p-3">
+                <textarea
+                  value={script.character_sheet || ''}
+                  onChange={(e) => setCharacterSheet(e.target.value)}
+                  rows={2}
+                  placeholder="VD: 27-year-old Vietnamese woman, shoulder-length black hair, dark brown eyes, olive field jacket, thin scar on left eyebrow"
+                  className="input resize-y font-mono text-xs leading-relaxed"
+                />
+                <p className="mt-1 text-[11px] text-zinc-600">
+                  Sửa ở đây sẽ tự cập nhật đoạn mô tả nhân vật trong mọi prompt ảnh bên dưới.
+                </p>
               </div>
             </div>
           )}
@@ -279,6 +415,15 @@ export default function ScriptPanel({ form, setForm, script, setScript, onTransf
           ))}
         </div>
       </section>
+
+      <ImportScriptModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        form={{ ...form, numScenes }}
+        styleLabel={styles.find((x) => x.id === form.style)?.label}
+        hasScript={scenes.length > 0}
+        onImported={handleImported}
+      />
     </div>
   )
 }

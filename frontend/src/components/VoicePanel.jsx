@@ -9,6 +9,7 @@ import { StatusBadge } from './SceneGrid'
 import { STATUS } from '../hooks/useJobRunner'
 import { usePersistentState, useTask } from '../hooks/useTask'
 import { fetchProject } from '../hooks/useProjects'
+import { api } from '../api'
 
 const FALLBACK_VOICES = [
   { id: 'vi-VN-HoaiMyNeural', label: 'Hoài My (Nữ · Tiếng Việt)', lang: 'vi' },
@@ -35,7 +36,7 @@ export default function VoicePanel({ projectId, setProjectId, projectsApi, scrip
   const set = (k) => (v) => setCfg((c) => ({ ...c, [k]: v }))
 
   useEffect(() => {
-    fetch('/api/voices')
+    api('/api/voices')
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setVoices)
       .catch(() => {})

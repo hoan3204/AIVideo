@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { api } from '../api'
 
 /* Danh sách dự án từ SQLite (GET /api/projects) — dùng chung cho Voice, Ghép Video, Lịch sử */
 export function useProjects() {
@@ -11,7 +12,7 @@ export function useProjects() {
     const my = ++seq.current
     setLoading(true)
     try {
-      const r = await fetch('/api/projects')
+      const r = await api('/api/projects')
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
       const data = await r.json()
       if (my === seq.current) {
@@ -33,10 +34,23 @@ export function useProjects() {
 }
 
 export async function fetchProject(id) {
-  const r = await fetch(`/api/projects/${id}`)
+  const r = await api(`/api/projects/${id}`)
   if (r.status === 404) return null
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
   return r.json()
+}
+
+/** Tên file tải về dễ nhận biết: lấy theo tiêu đề video, bỏ ký tự Windows cấm. */
+export function downloadName(title, fallback, ext) {
+  const clean = (title || '')
+    .normalize('NFC')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/, '')
+    .slice(0, 80)
+    .trim()
+  return `${clean || fallback || 'video'}.${ext}`
 }
 
 export function fmtDateTime(iso) {

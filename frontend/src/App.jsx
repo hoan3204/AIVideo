@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { FolderOpen, Link2, Server, X } from 'lucide-react'
-import Sidebar, { MENU } from './components/Sidebar'
+import Sidebar, { ALL_MENU } from './components/Sidebar'
 import PromptForm, { MODELS } from './components/PromptForm'
 import ConsoleLog from './components/ConsoleLog'
 import SceneGrid from './components/SceneGrid'
@@ -8,6 +8,10 @@ import ScriptPanel from './components/ScriptPanel'
 import VoicePanel from './components/VoicePanel'
 import RenderPanel from './components/RenderPanel'
 import HistoryPanel from './components/HistoryPanel'
+import AccountPanel from './components/AccountPanel'
+import AdminPanel from './components/AdminPanel'
+import LoginPage from './components/LoginPage'
+import { useAuth } from './auth'
 import { STATUS, parsePrompts, useJobRunner } from './hooks/useJobRunner'
 import { usePersistentState } from './hooks/useTask'
 import { fetchProject, useProjects } from './hooks/useProjects'
@@ -29,6 +33,14 @@ function BackendStatus({ state }) {
 }
 
 export default function App() {
+  const { user, ready } = useAuth()
+  if (!ready)
+    return <div className="h-full grid place-items-center text-sm text-zinc-500">Đang tải...</div>
+  if (!user) return <LoginPage />
+  return <Studio isAdmin={user.role === 'admin'} />
+}
+
+function Studio({ isAdmin }) {
   const [tab, setTab] = useState('batch')
   const [config, setConfig] = usePersistentState('avs.batch.config', {
     text: '',
@@ -40,7 +52,7 @@ export default function App() {
   const { scenes, logs, running, backend, jobId, finishedAt, start, stop, clearLogs, loadScenes } = useJobRunner()
   const projectsApi = useProjects()
   const refreshProjects = projectsApi.refresh
-  const current = MENU.find((m) => m.id === tab)
+  const current = ALL_MENU.find((m) => m.id === tab) || ALL_MENU[1]
 
   // ---- Dữ liệu dùng chung giữa các bước (lưu localStorage để tải lại trang không mất) ----
   const [scriptForm, setScriptForm] = usePersistentState('avs.script.form', {
@@ -84,7 +96,10 @@ export default function App() {
       language: s.language,
       style: scriptForm.style,
       source: s.source,
+      character_sheet: s.character_sheet?.trim() || null,
       narrations: s.scenes.map((x) => x.narration.trim()),
+      // kịch bản nhập JSON đã lưu nháp -> lô ảnh sẽ thay thế dự án nháp đó (không tạo bản trùng trong Lịch sử)
+      draft_project_id: s.source === 'import' ? s.project_id || null : null,
     })
     setTab('batch')
   }
@@ -111,8 +126,11 @@ export default function App() {
       if (withPrompt.length) {
         setScript({
           title: d.title,
-          source: d.script_source === 'gemini' ? 'gemini' : 'mock',
+          source: ['gemini', 'groq', 'cloudflare', 'import'].includes(d.script_source) ? d.script_source : 'mock',
+          // dự án nháp (nhập JSON, chưa chạy lô ảnh) -> lô kế tiếp sẽ thay thế nó
+          project_id: d.script_source === 'import' && !d.media_type ? d.project_id : null,
           language: d.language || 'vi',
+          character_sheet: d.character_sheet || '',
           warning: null,
           scenes: withPrompt.map((s) => ({
             scene_number: s.index,
@@ -185,6 +203,10 @@ export default function App() {
             script={script}
             setScript={setScript}
             onTransfer={transferScript}
+            onImported={(d) => {
+              setActiveProjectId(d.project_id)
+              refreshProjects()
+            }}
           />
         </div>
 
@@ -262,6 +284,16 @@ export default function App() {
             onDeleted={onDeleted}
           />
         </div>
+
+        <div className={show('account')}>
+          <AccountPanel active={tab === 'account'} />
+        </div>
+
+        {isAdmin && (
+          <div className={show('admin')}>
+            <AdminPanel active={tab === 'admin'} />
+          </div>
+        )}
       </main>
     </div>
   )

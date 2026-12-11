@@ -3,12 +3,13 @@ import {
   History, RefreshCw, Search, FolderOpen, Download, Captions, Trash2, Film, ImageOff, Mic, Images,
   Clapperboard, Loader2, Pencil, Check, X, Play, FileText,
 } from 'lucide-react'
-import { fmtDateTime } from '../hooks/useProjects'
+import { downloadName, fmtDateTime } from '../hooks/useProjects'
 import { apiError } from '../hooks/useTask'
+import { api } from '../api'
 
 const fmt = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '')
 
-const SOURCE = { gemini: 'Gemini', mock: 'Mock', manual: 'Nhập tay' }
+const SOURCE = { gemini: 'Gemini', groq: 'Groq AI', cloudflare: 'Cloudflare AI', mock: 'Mock', manual: 'Nhập tay', import: 'Manual / Claude Import' }
 
 function Stat({ icon: Icon, value, total, label, tone }) {
   const full = total > 0 && value >= total
@@ -136,7 +137,7 @@ function ProjectCard({ p, active, onOpen, onDelete, onRename, onPlay }) {
           {p.final_video_url && (
             <a
               href={p.final_video_url}
-              download={`${p.project_id}.mp4`}
+              download={downloadName(p.title, p.project_id, 'mp4')}
               className="flex items-center gap-1 h-8 px-2.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200"
               title="Tải video .mp4"
             >
@@ -146,7 +147,7 @@ function ProjectCard({ p, active, onOpen, onDelete, onRename, onPlay }) {
           {p.final_srt_url && (
             <a
               href={p.final_srt_url}
-              download={`${p.project_id}.srt`}
+              download={downloadName(p.title, p.project_id, 'srt')}
               className="flex items-center gap-1 h-8 px-2.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200"
               title="Tải phụ đề .srt"
             >
@@ -184,7 +185,7 @@ export default function HistoryPanel({ projectsApi, activeProjectId, onOpen, onD
   })
 
   const rename = async (id, title) => {
-    const r = await fetch(`/api/projects/${id}`, {
+    const r = await api(`/api/projects/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title }),
@@ -196,7 +197,7 @@ export default function HistoryPanel({ projectsApi, activeProjectId, onOpen, onD
   const doDelete = async () => {
     const p = confirm
     setConfirm(null)
-    const r = await fetch(`/api/projects/${p.project_id}`, { method: 'DELETE' })
+    const r = await api(`/api/projects/${p.project_id}`, { method: 'DELETE' })
     if (!r.ok) setMsg(`Không xoá được: ${await apiError(r)}`)
     else {
       setMsg(`Đã xoá dự án "${p.title}"`)

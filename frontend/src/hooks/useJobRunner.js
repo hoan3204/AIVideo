@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, wsUrl } from '../api'
+import { apiError } from './useTask'
 
 /*
  * Hợp đồng giao tiếp với backend FastAPI (sẽ cài đặt ở bước sau):
@@ -76,7 +78,7 @@ export function useJobRunner() {
     let alive = true
     const check = async () => {
       try {
-        const r = await fetch('/api/health', { signal: AbortSignal.timeout(1500) })
+        const r = await api('/api/health', { signal: AbortSignal.timeout(1500) })
         if (alive) setBackend(r.ok ? 'online' : 'offline')
       } catch {
         if (alive) setBackend('offline')
@@ -139,20 +141,20 @@ export function useJobRunner() {
   /* ---------- Chế độ backend thật ---------- */
   const runRemote = useCallback(
     async (payload) => {
-      const res = await fetch('/api/jobs', {
+      const res = await api('/api/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
+      // 4xx (chưa đăng nhập, sai dữ liệu, hết hạn mức...) là lỗi thật -> báo người dùng, không lùi về mô phỏng
+      if (res.status >= 400 && res.status < 500)
+        throw Object.assign(new Error(await apiError(res)), { fatal: true })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      if (res.status === 422) throw Object.assign(new Error(await res.text()), { fatal: true })
       const { job_id } = await res.json()
       jobIdRef.current = job_id
       setJobId(job_id)
       log(`Đã tạo job ${job_id}, đang kết nối WebSocket...`)
-
-      const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-      const ws = new WebSocket(`${proto}://${location.host}/ws/jobs/${job_id}`)
+      const ws = new WebSocket(wsUrl(`/ws/jobs/${job_id}`))
       wsRef.current = ws
       ws.onmessage = (e) => {
         const msg = JSON.parse(e.data)
@@ -204,7 +206,7 @@ export function useJobRunner() {
       let online = backend === 'online'
       if (!online) {
         try {
-          online = (await fetch('/api/health', { signal: AbortSignal.timeout(4000) })).ok
+          online = (await api('/api/health', { signal: AbortSignal.timeout(4000) })).ok
           if (online) setBackend('online')
         } catch {
           online = false
@@ -235,7 +237,7 @@ export function useJobRunner() {
     localStopRef.current = true
     if (wsRef.current && jobIdRef.current) {
       try {
-        await fetch(`/api/jobs/${jobIdRef.current}/stop`, { method: 'POST' })
+        await api(`/api/jobs/${jobIdRef.current}/stop`, { method: 'POST' })
       } catch {
         wsRef.current?.close()
       }
