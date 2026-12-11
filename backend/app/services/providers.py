@@ -1,4 +1,4 @@
-"""Các hàm tạo media cho từng phân cảnh: mock (Pillow) và real (Pollinations / Imagen / Fal.ai / Replicate).
+"""Các hàm tạo media cho từng phân cảnh: mock (Pillow) và real (Cloudflare / Hugging Face / Pollinations / Imagen / Fal.ai / Replicate).
 
 Mỗi hàm nhận `out_dir` (thư mục lưu file) và trả về tên file đã lưu trong thư mục đó.
 """
@@ -13,7 +13,7 @@ from urllib.parse import quote
 import httpx
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
-import config
+from app.core import config
 
 
 class ProviderError(Exception):
@@ -96,13 +96,14 @@ def _retry_after(resp: httpx.Response, default: int) -> int:
     return int(m.group(1)) if m else default
 
 
-async def pollinations_image(out_dir: Path, index: int, prompt: str, aspect: str, model: str, on_status=None) -> str:
+async def pollinations_image(out_dir: Path, index: int, prompt: str, aspect: str, model: str, on_status=None,
+                             seed: int | None = None) -> str:
     w, h = size_for(aspect, 1280)
     params = {
         "width": w,
         "height": h,
         "model": POLLINATIONS_MODEL.get(model, "flux"),
-        "seed": random.randint(1, 2**31 - 1),
+        "seed": seed or random.randint(1, 2**31 - 1),
         "nologo": "true",
         "private": "true",
     }
@@ -142,7 +143,8 @@ def _hf_size(aspect: str) -> tuple[int, int]:
     return (768, 1344) if aspect == "9:16" else (1344, 768)
 
 
-async def hf_image(out_dir: Path, index: int, prompt: str, aspect: str, on_status=None) -> str:
+async def hf_image(out_dir: Path, index: int, prompt: str, aspect: str, on_status=None,
+                   seed: int | None = None) -> str:
     """Hugging Face Inference Providers — FLUX.1-schnell (4 bước, thường 1-3 giây/ảnh)."""
     from huggingface_hub import AsyncInferenceClient
     from huggingface_hub.errors import HfHubHTTPError
@@ -155,7 +157,7 @@ async def hf_image(out_dir: Path, index: int, prompt: str, aspect: str, on_statu
         try:
             img = await client.text_to_image(
                 prompt, model=config.HF_IMAGE_MODEL, width=w, height=h,
-                num_inference_steps=4, seed=random.randint(1, 2**31 - 1),
+                num_inference_steps=4, seed=seed or random.randint(1, 2**31 - 1),
             )
             break
         except HfHubHTTPError as e:
@@ -177,6 +179,77 @@ async def hf_image(out_dir: Path, index: int, prompt: str, aspect: str, on_statu
     name = f"scene_{index:03d}.jpg"
     await asyncio.to_thread(lambda: img.convert("RGB").save(out_dir / name, "JPEG", quality=92))
     return name
+
+
+def _crop_to_aspect(img: Image.Image, aspect: str) -> Image.Image:
+    """Cắt giữa ảnh về đúng tỉ lệ 16:9 / 9:16 (Cloudflare FLUX chỉ trả ảnh vuông)."""
+    w, h = img.size
+    target = 9 / 16 if aspect == "9:16" else 16 / 9
+    if w / h > target:  # quá rộng -> cắt bớt 2 bên
+        nw = round(h * target)
+        left = (w - nw) // 2
+        return img.crop((left, 0, left + nw, h))
+    nh = round(w / target)
+    top = (h - nh) // 2
+    return img.crop((0, top, w, top + nh))
+
+
+async def cloudflare_image(out_dir: Path, index: int, prompt: str, aspect: str, on_status=None,
+                           seed: int | None = None) -> str:
+    """Cloudflare Workers AI — @cf/black-forest-labs/flux-1-schnell (trả JSON chứa ảnh JPEG base64)."""
+    import base64
+    import io
+
+    url = (f"https://api.cloudflare.com/client/v4/accounts/{config.CF_ACCOUNT_ID}"
+           f"/ai/run/{config.CF_IMAGE_MODEL}")
+    headers = {"Authorization": f"Bearer {config.CF_API_TOKEN}"}
+    payload = {
+        "prompt": prompt[:2048],  # giới hạn của model
+        "steps": max(1, min(config.CF_STEPS, 8)),
+    }
+    # Lưu ý: flux-1-schnell trên Cloudflare KHÔNG nhận tham số "seed" (schema chỉ có prompt, steps)
+    # -> gửi kèm sẽ bị HTTP 400 "Additional or unevaluated properties '/seed'". Bỏ qua seed ở đây.
+    attempts = 4
+    async with httpx.AsyncClient(timeout=config.CF_TIMEOUT_SECONDS) as client:
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = await client.post(url, json=payload, headers=headers)
+            except httpx.TransportError as e:
+                if attempt < attempts:
+                    await asyncio.sleep(2 * attempt)
+                    continue
+                raise ProviderError(f"Cloudflare: lỗi kết nối ({e.__class__.__name__})") from None
+            code = resp.status_code
+            if code in (401, 403):
+                raise ProviderError(f"Cloudflare: CF_API_TOKEN / CF_ACCOUNT_ID không hợp lệ hoặc thiếu quyền "
+                                    f"Workers AI (HTTP {code})")
+            if code == 429 and "neuron" in resp.text.lower():
+                raise QuotaError("Cloudflare Workers AI: đã dùng hết hạn mức neuron miễn phí trong ngày (HTTP 429)")
+            if code in (429, 500, 502, 503, 504) and attempt < attempts:
+                wait = min(_retry_after(resp, 3 * attempt), 60) + random.uniform(0, 2)
+                if on_status:
+                    on_status(f"Cloudflare bận (HTTP {code}), thử lại sau {wait:.0f}s ({attempt}/{attempts - 1})")
+                await asyncio.sleep(wait)
+                continue
+            if code != 200:
+                raise ProviderError(f"Cloudflare HTTP {code}: {resp.text[:160]}")
+            break
+
+    try:
+        data = resp.json()
+        b64 = (data.get("result") or {}).get("image")
+    except ValueError:
+        b64 = None
+    if not b64:
+        raise ProviderError(f"Cloudflare không trả về ảnh: {resp.text[:160]}")
+
+    def _save() -> str:
+        img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
+        name = f"scene_{index:03d}.jpg"
+        _crop_to_aspect(img, aspect).save(out_dir / name, "JPEG", quality=92)
+        return name
+
+    return await asyncio.to_thread(_save)
 
 
 async def imagen_image(out_dir: Path, index: int, prompt: str, aspect: str) -> str:

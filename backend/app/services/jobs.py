@@ -14,9 +14,9 @@ import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
 
-import config
-import project_store
-import providers
+from app.core import config
+from app.services import providers
+from app.stores import project_store, task_store
 
 MAX_JOBS_KEPT = 50
 
@@ -32,6 +32,12 @@ def resolve_engine(model: str, media_type: str) -> tuple[str, str | None]:
     if media_type == "image":
         if model == "imagen" and config.GEMINI_API_KEY:
             return "imagen", None
+        if model == "cf-flux-schnell":
+            if config.CF_ACCOUNT_ID and config.CF_API_TOKEN:
+                return "cloudflare", None
+            if config.APP_MODE == "real":
+                return "missing-cf", None
+            return "pollinations", "Chưa có CF_ACCOUNT_ID / CF_API_TOKEN trong .env -> FLUX.1 Schnell chạy qua Pollinations.ai"
         if model == "flux-schnell":
             if config.HF_TOKEN:
                 return "hf", None
@@ -52,6 +58,7 @@ ENGINE_LABEL = {
     "pollinations": "Pollinations.ai",
     "imagen": "Google Imagen",
     "hf": "Hugging Face · FLUX.1-schnell",
+    "cloudflare": "Cloudflare Workers AI · FLUX.1-schnell",
     "fal": "Fal.ai",
     "replicate": "Replicate",
 }
@@ -67,8 +74,9 @@ class BaseTask:
     kind = "task"
     PRIVATE_SCENE_KEYS: tuple[str, ...] = ()
 
-    def __init__(self, project_id: str | None = None):
+    def __init__(self, project_id: str | None = None, user_id: int | None = None):
         self.id = uuid.uuid4().hex[:12]
+        self.user_id = user_id  # chủ sở hữu (người bấm chạy) — dùng để kiểm tra quyền xem/dừng
         self.project_id = project_id or self.id
         self.status = "running"
         self.created_at = now_iso()
@@ -105,6 +113,12 @@ class BaseTask:
 
     def set_status(self, status: str) -> None:
         self.status = status
+        if status != "running":
+            states = [sc.get("status") for sc in self.scenes.values()]
+            try:
+                task_store.finish(self.id, status=status, ok=states.count("done"), failed=states.count("error"))
+            except Exception as e:  # ghi nhật ký lỗi không được làm hỏng tác vụ
+                print(f"[task_runs] {e!r}")
         self._publish({"type": "job", "status": status})
 
     def snapshot_events(self) -> list[dict]:
@@ -131,7 +145,13 @@ class BaseTask:
         }
 
     # ------------------------------------------------------------ running ---
+    def detail(self) -> str | None:
+        """Mô tả ngắn lưu vào task_runs (model / giọng đọc / khung hình)."""
+        return None
+
     def start(self) -> None:
+        task_store.start(self.id, user_id=self.user_id, project_id=self.project_id, kind=self.kind,
+                         detail=self.detail(), scene_count=len(self.scenes))
         self._runner = asyncio.create_task(self._safe_run())
 
     async def _safe_run(self) -> None:
@@ -159,6 +179,13 @@ class BaseTask:
             t.cancel()
 
 
+def project_seed(character_sheet: str | None, project_id: str) -> int:
+    """Seed ổn định: cùng character_sheet -> cùng seed (kể cả khi tạo lại lô), không có thì theo project."""
+    import hashlib
+    key = " ".join((character_sheet or "").lower().split()) or project_id
+    return int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16) % (2**31 - 1) + 1
+
+
 class Job(BaseTask):
     """Tạo ảnh/video hàng loạt. id == project_id."""
 
@@ -166,13 +193,15 @@ class Job(BaseTask):
     PRIVATE_SCENE_KEYS = ("prompt",)
 
     def __init__(self, prompts: list[str], model: str, media_type: str, aspect_ratio: str, concurrency: int,
-                 script: dict | None = None):
-        super().__init__()
-        self._fallback_reason: str | None = None  # HF hết credit -> cả lô chuyển sang Pollinations
+                 script: dict | None = None, user_id: int | None = None, seed: int | None = None):
+        super().__init__(user_id=user_id)
+        self._fallback_reason: str | None = None  # nhà cung cấp chính hết credit -> cả lô chuyển sang dự phòng
         self.model = model
         self.media_type = media_type
         self.aspect_ratio = aspect_ratio
         self.concurrency = max(1, min(concurrency, config.MAX_CONCURRENCY))
+        # Một seed cho mọi cảnh của dự án -> khuôn mặt nhân vật đồng nhất giữa các ảnh
+        self.seed = seed or project_seed((script or {}).get("character_sheet"), self.id)
         self.scenes = {
             i: {"index": i, "prompt": p, "status": "pending", "progress": 0,
                 "media_url": None, "media_type": None, "error": None}
@@ -180,15 +209,19 @@ class Job(BaseTask):
         }
         (self.out_dir / "prompts.json").write_text(
             json.dumps({"aspect_ratio": aspect_ratio, "media_type": media_type, "model": model,
-                        "prompts": prompts}, ensure_ascii=False, indent=2),
+                        "seed": self.seed, "prompts": prompts}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         script = script or {}
         project_store.create_project(
-            self.id, prompts, media_type=media_type, model=model, aspect_ratio=aspect_ratio,
+            self.id, prompts, user_id=user_id, media_type=media_type, model=model, aspect_ratio=aspect_ratio,
             title=script.get("title"), narrations=script.get("narrations"), topic=script.get("topic"),
             language=script.get("language"), style=script.get("style"), script_source=script.get("source"),
+            character_sheet=script.get("character_sheet"),
         )
+
+    def detail(self) -> str:
+        return f"{self.media_type} · {self.model} · {self.aspect_ratio}"
 
     def to_dict(self) -> dict:
         return {
@@ -200,7 +233,7 @@ class Job(BaseTask):
         """Ước lượng tiến độ (API thật không trả % nên dùng đường cong tiệm cận)."""
         start = time.monotonic()
         last = -1
-        tau = {"mock": None, "pollinations": 20, "imagen": 8, "hf": 3}.get(engine, 60)
+        tau = {"mock": None, "pollinations": 20, "imagen": 8, "hf": 3, "cloudflare": 3}.get(engine, 60)
         while True:
             await asyncio.sleep(0.25)
             t = time.monotonic() - start
@@ -218,13 +251,13 @@ class Job(BaseTask):
             await asyncio.sleep(config.MOCK_DELAY_SECONDS)
             return await providers.mock_generate(self.out_dir, index, prompt, self.aspect_ratio, self.media_type)
         if engine == "pollinations":
-            return await providers.pollinations_image(self.out_dir, index, prompt, self.aspect_ratio, self.model, on_status)
+            return await providers.pollinations_image(self.out_dir, index, prompt, self.aspect_ratio, self.model, on_status, seed=self.seed)
         if engine == "imagen":
             return await providers.imagen_image(self.out_dir, index, prompt, self.aspect_ratio)
         if engine == "hf":
             if self._fallback_reason is None:
                 try:
-                    return await providers.hf_image(self.out_dir, index, prompt, self.aspect_ratio, on_status)
+                    return await providers.hf_image(self.out_dir, index, prompt, self.aspect_ratio, on_status, seed=self.seed)
                 except providers.QuotaError as e:
                     if config.APP_MODE == "real":
                         raise
@@ -232,7 +265,27 @@ class Job(BaseTask):
                         self._fallback_reason = str(e)
                         self.log(f"{e} → các cảnh còn lại tự chuyển sang Pollinations.ai (miễn phí, chậm hơn)", "warn")
             return await providers.pollinations_image(self.out_dir, index, prompt, self.aspect_ratio, "flux-pro",
-                                                      on_status)
+                                                      on_status, seed=self.seed)
+        if engine == "cloudflare":
+            if self._fallback_reason is None:
+                try:
+                    return await providers.cloudflare_image(self.out_dir, index, prompt, self.aspect_ratio, on_status, seed=self.seed)
+                except providers.QuotaError as e:
+                    if config.APP_MODE == "real":
+                        raise
+                    if self._fallback_reason is None:  # chỉ cảnh báo 1 lần cho cả lô
+                        self._fallback_reason = str(e)
+                        target = "Hugging Face" if config.HF_TOKEN else "Pollinations.ai (miễn phí, chậm hơn)"
+                        self.log(f"{e} → các cảnh còn lại tự chuyển sang {target}", "warn")
+            if config.HF_TOKEN:
+                try:
+                    return await providers.hf_image(self.out_dir, index, prompt, self.aspect_ratio, on_status, seed=self.seed)
+                except providers.QuotaError:
+                    pass
+            return await providers.pollinations_image(self.out_dir, index, prompt, self.aspect_ratio, "flux-pro",
+                                                      on_status, seed=self.seed)
+        if engine == "missing-cf":
+            raise providers.ProviderError("Thiếu CF_ACCOUNT_ID / CF_API_TOKEN trong .env cho model FLUX.1 Schnell (Cloudflare)")
         if engine == "missing-hf":
             raise providers.ProviderError("Thiếu HF_TOKEN trong .env cho model FLUX.1 Schnell")
         if engine == "fal":
@@ -280,7 +333,7 @@ class Job(BaseTask):
         engine, warning = resolve_engine(self.model, self.media_type)
         self.log(
             f"Job {self.id}: {len(self.scenes)} phân cảnh · {self.media_type} · {self.aspect_ratio} · "
-            f"{self.concurrency} luồng · engine={ENGINE_LABEL.get(engine, engine)}"
+            f"{self.concurrency} luồng · engine={ENGINE_LABEL.get(engine, engine)} · seed chung={self.seed}"
         )
         if warning:
             self.log(warning, "warn")

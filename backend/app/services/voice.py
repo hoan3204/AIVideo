@@ -14,10 +14,10 @@ import unicodedata
 
 import edge_tts
 
-import config
-import ff
-import project_store
-from jobs import BaseTask
+from app.core import config
+from app.services import ff
+from app.services.jobs import BaseTask
+from app.stores import project_store
 
 VOICES = [
     {"id": "vi-VN-HoaiMyNeural", "label": "Hoài My (Nữ · Tiếng Việt)", "lang": "vi", "gender": "Female"},
@@ -159,8 +159,9 @@ class VoiceTask(BaseTask):
     kind = "voice"
     PRIVATE_SCENE_KEYS = ("text",)
 
-    def __init__(self, project_id: str | None, items: list[dict], voice: str, rate: int, concurrency: int):
-        super().__init__(project_id)
+    def __init__(self, project_id: str | None, items: list[dict], voice: str, rate: int, concurrency: int,
+                 user_id: int | None = None):
+        super().__init__(project_id, user_id)
         self.voice = voice
         self.rate = f"{rate:+d}%"
         self.concurrency = max(1, min(concurrency, 8))
@@ -174,14 +175,17 @@ class VoiceTask(BaseTask):
         # dọn audio cũ của các cảnh không còn trong danh sách (tránh bị ghép nhầm ở bước hậu kỳ)
         keep = {f"scene_{i:03d}" for i in self.scenes}
         for f in self.audio_dir.glob("scene_*.*"):
-            if f.stem not in keep:
+            if f.name.split(".")[0] not in keep:
                 f.unlink(missing_ok=True)
         (self.audio_dir / "narration.json").write_text(
             json.dumps({"voice": voice, "rate": self.rate, "items": items}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        project_store.ensure_project(self.project_id)
+        project_store.ensure_project(self.project_id, user_id=user_id)
         project_store.save_narrations(self.project_id, items, voice)
+
+    def detail(self) -> str:
+        return f"{self.voice} · {self.rate}"
 
     def to_dict(self) -> dict:
         return {**super().to_dict(), "voice": self.voice, "rate": self.rate}
@@ -204,6 +208,10 @@ class VoiceTask(BaseTask):
                 cues = build_cues(text, words, dur)
                 srt = self.audio_dir / f"{name}.srt"
                 srt.write_text(cues_to_srt(cues), encoding="utf-8")
+                # mốc thời gian từng từ -> phụ đề "viral" hiện 2-4 chữ một ở bước Ghép video
+                (self.audio_dir / f"{name}.words.json").write_text(
+                    json.dumps([[round(s, 3), round(e, 3), w] for s, e, w in words], ensure_ascii=False),
+                    encoding="utf-8")
                 project_store.set_scene_audio(self.project_id, index, mp3, srt, round(dur, 2))
                 v = int(time.time())  # chống cache trình duyệt khi tạo lại
                 self.patch_scene(

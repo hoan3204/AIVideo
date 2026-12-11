@@ -1,18 +1,27 @@
 """Đọc cấu hình từ file .env (nếu có)."""
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env")
+# Console Windows (cp1258/cp1252) không in được tiếng Việt -> print() ném UnicodeEncodeError lúc khởi động
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
-MEDIA_DIR = BASE_DIR / "media"
-MEDIA_DIR.mkdir(exist_ok=True)
+BASE_DIR = Path(__file__).resolve().parents[2]  # thư mục backend/ (chứa .env, media/, autovideo.db)
+load_dotenv(BASE_DIR / ".env")
 
 
 def _env(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip()
+
+
+MEDIA_DIR = Path(_env("MEDIA_DIR", str(BASE_DIR / "media")))
+MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # auto: model "mock-*" -> mock; ảnh thật -> Pollinations (miễn phí);
@@ -34,6 +43,12 @@ HF_IMAGE_MODEL = _env("HF_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell")
 HF_PROVIDER = _env("HF_PROVIDER", "auto")  # auto | fal-ai | wavespeed | ...
 HF_TIMEOUT_SECONDS = int(_env("HF_TIMEOUT_SECONDS", "120"))
 IMAGEN_MODEL = _env("IMAGEN_MODEL", "imagen-4.0-generate-001")
+# Cloudflare Workers AI (FLUX.1-schnell, gói miễn phí 10.000 neuron/ngày)
+CF_ACCOUNT_ID = _env("CF_ACCOUNT_ID")
+CF_API_TOKEN = _env("CF_API_TOKEN")
+CF_IMAGE_MODEL = _env("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell")
+CF_STEPS = int(_env("CF_STEPS", "4"))  # 1-8
+CF_TIMEOUT_SECONDS = int(_env("CF_TIMEOUT_SECONDS", "120"))
 
 # --- Video ---
 VIDEO_PROVIDER = _env("VIDEO_PROVIDER", "auto").lower()  # auto | fal | replicate
@@ -72,6 +87,15 @@ GEMINI_TEXT_MODEL = _env("GEMINI_TEXT_MODEL", "gemini-3.5-flash-lite")
 # Model dự phòng khi model chính bị ngừng (404) hoặc quá tải (503/429)
 GEMINI_TEXT_FALLBACKS = [m.strip() for m in _env(
     "GEMINI_TEXT_FALLBACKS", "gemini-3.5-flash,gemini-3.8-flash,gemini-flash-latest").split(",") if m.strip()]
+# Dự phòng #1 khi Gemini lỗi / quá tải: Groq (miễn phí, rất nhanh) — https://console.groq.com/keys
+GROQ_API_KEY = _env("GROQ_API_KEY")
+GROQ_TEXT_MODEL = _env("GROQ_TEXT_MODEL", "llama-3.3-70b-versatile")
+# Model dự phòng khi model chính bị Groq ngừng cung cấp (404 / decommissioned)
+GROQ_TEXT_FALLBACKS = [m.strip() for m in _env(
+    "GROQ_TEXT_FALLBACKS", "openai/gpt-oss-120b,qwen/qwen3.8-27b").split(",") if m.strip()]
+GROQ_TIMEOUT_SECONDS = int(_env("GROQ_TIMEOUT_SECONDS", "60"))
+# Dự phòng #2: LLM trên Cloudflare Workers AI (dùng chung CF_ACCOUNT_ID / CF_API_TOKEN)
+CF_TEXT_MODEL = _env("CF_TEXT_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
 
 # --- Voice (edge-tts) ---
 TTS_MAX_RETRIES = int(_env("TTS_MAX_RETRIES", "3"))
@@ -80,6 +104,43 @@ TTS_MAX_RETRIES = int(_env("TTS_MAX_RETRIES", "3"))
 RENDER_FPS = int(_env("RENDER_FPS", "30"))
 RENDER_CONCURRENCY = int(_env("RENDER_CONCURRENCY", "2"))
 RENDER_SCENE_PADDING = float(_env("RENDER_SCENE_PADDING", "0.4"))  # giây nghỉ sau mỗi cảnh
+# Thư viện nhạc nền / SFX / lớp phủ (bụi, mưa) cho preset "Viral Shorts": assets/music/<thư mục>/*.mp3,
+# assets/sfx/<thư mục>/whoosh*.mp3 + boom*.mp3, assets/overlays/*.mp4 (blend kiểu screen)
+ASSETS_DIR = Path(_env("ASSETS_DIR", str(BASE_DIR / "assets")))
 
 # --- Database (SQLite) ---
 DB_PATH = Path(_env("DB_PATH", str(BASE_DIR / "autovideo.db")))
+
+# --- Xác thực & phân quyền ---
+def _jwt_secret() -> str:
+    """Lấy JWT_SECRET từ .env; nếu trống thì sinh 1 lần và lưu vào backend/.jwt_secret (không commit)."""
+    secret = _env("JWT_SECRET")
+    if secret:
+        return secret
+    f = BASE_DIR / ".jwt_secret"
+    if f.is_file() and f.read_text(encoding="utf-8").strip():
+        return f.read_text(encoding="utf-8").strip()
+    import secrets
+
+    secret = secrets.token_urlsafe(48)
+    f.write_text(secret, encoding="utf-8")
+    return secret
+
+
+JWT_SECRET = _jwt_secret()
+JWT_ALGORITHM = "HS256"
+JWT_EXPIRE_MINUTES = int(_env("JWT_EXPIRE_MINUTES", str(60 * 24)))  # 1 ngày
+
+# Tài khoản quản trị được tạo tự động ở lần chạy đầu (nếu chưa có admin nào)
+ADMIN_EMAIL = _env("ADMIN_EMAIL", "admin@autovideo.local").lower()
+ADMIN_PASSWORD = _env("ADMIN_PASSWORD", "Admin@123")
+
+# Hạn mức: số tác vụ (ảnh/video, voice, ghép video) mỗi người dùng được chạy trong 1 ngày; 0 = không giới hạn
+DAILY_TASK_QUOTA = int(_env("DAILY_TASK_QUOTA", "30"))
+# Chống dò mật khẩu: khoá đăng nhập tạm thời sau N lần sai trong cửa sổ thời gian
+LOGIN_MAX_FAILS = int(_env("LOGIN_MAX_FAILS", "5"))
+LOGIN_LOCK_SECONDS = int(_env("LOGIN_LOCK_SECONDS", "300"))
+ALLOW_REGISTER = _env("ALLOW_REGISTER", "true").lower() in ("1", "true", "yes")
+
+CORS_ORIGINS = [o.strip() for o in _env(
+    "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()]

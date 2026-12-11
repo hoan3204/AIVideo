@@ -10,9 +10,9 @@ from pathlib import Path
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-import config
-from database import session_scope
-from models import Project, Scene, utcnow
+from app.core import config
+from app.core.database import session_scope
+from app.models import Project, Scene, utcnow
 
 MEDIA_RE = re.compile(r"^scene_(\d{3})\.(png|jpg|jpeg|webp|mp4)$", re.I)
 
@@ -48,14 +48,17 @@ def _touch(s, project_id: str) -> None:
 # ---------------------------------------------------------------- ghi ---
 
 
-def create_project(project_id: str, prompts: list[str], *, media_type: str, model: str, aspect_ratio: str,
+def create_project(project_id: str, prompts: list[str], *, user_id: int | None = None, media_type: str | None,
+                   model: str | None, aspect_ratio: str | None,
                    title: str | None = None, narrations: list[str] | None = None, topic: str | None = None,
-                   language: str | None = None, style: str | None = None, script_source: str | None = None) -> None:
+                   language: str | None = None, style: str | None = None, script_source: str | None = None,
+                   character_sheet: str | None = None) -> None:
     narrations = narrations or []
     with session_scope() as s:
         p = Project(
-            id=project_id, title=(title or "").strip() or f"Lô {len(prompts)} cảnh · {model}",
-            topic=topic, language=language, style=style, script_source=script_source or ("manual" if not narrations else None),
+            id=project_id, user_id=user_id, title=(title or "").strip() or f"Lô {len(prompts)} cảnh · {model}",
+            topic=topic, language=language, style=style, character_sheet=(character_sheet or "").strip() or None,
+            script_source=script_source or ("manual" if not narrations else None),
             media_type=media_type, model=model, aspect_ratio=aspect_ratio,
         )
         for i, prompt in enumerate(prompts, start=1):
@@ -66,10 +69,20 @@ def create_project(project_id: str, prompts: list[str], *, media_type: str, mode
         s.add(p)
 
 
-def ensure_project(project_id: str, title: str | None = None) -> None:
+def delete_draft(project_id: str, user_id: int | None) -> bool:
+    """Xoá dự án NHÁP (kịch bản nhập từ JSON, chưa từng chạy lô ảnh, chưa có ảnh/voice/video) của đúng người dùng."""
+    with session_scope() as s:
+        p = s.get(Project, project_id)
+        if (not p or p.user_id != user_id or p.media_type is not None or p.final_video_path
+                or any(sc.media_path or sc.audio_path for sc in p.scenes)):
+            return False
+    return delete_project(project_id)
+
+
+def ensure_project(project_id: str, title: str | None = None, user_id: int | None = None) -> None:
     with session_scope() as s:
         if s.get(Project, project_id) is None:
-            s.add(Project(id=project_id, title=title or f"Dự án {project_id}", script_source="manual"))
+            s.add(Project(id=project_id, user_id=user_id, title=title or f"Dự án {project_id}", script_source="manual"))
 
 
 def set_scene_media(project_id: str, index: int, *, path: Path | None = None, media_type: str | None = None,
@@ -152,12 +165,20 @@ def _iso(dt) -> str | None:
     return dt.isoformat()
 
 
+def owner_of(project_id: str) -> tuple[bool, int | None]:
+    """(có tồn tại, user_id chủ sở hữu)."""
+    with session_scope() as s:
+        uid = s.scalar(select(Project.user_id).where(Project.id == project_id))
+        exists = uid is not None or s.get(Project, project_id) is not None
+        return exists, uid
+
+
 def _summary(p: Project) -> dict:
     scenes = p.scenes
     thumb = next((sc for sc in scenes if sc.media_path and url(sc.media_path)), None)
     return {
-        "project_id": p.id, "title": p.title, "topic": p.topic, "language": p.language, "style": p.style,
-        "script_source": p.script_source,
+        "project_id": p.id, "user_id": p.user_id, "title": p.title, "topic": p.topic, "language": p.language, "style": p.style,
+        "script_source": p.script_source, "character_sheet": p.character_sheet,
         "media_type": p.media_type, "model": p.model, "aspect_ratio": p.aspect_ratio, "voice": p.voice,
         "created_at": _iso(p.created_at), "updated_at": _iso(p.updated_at),
         "scene_count": len(scenes),
@@ -172,10 +193,13 @@ def _summary(p: Project) -> dict:
     }
 
 
-def list_projects() -> list[dict]:
+def list_projects(user_id: int | None = None) -> list[dict]:
+    """Dự án của 1 người dùng; user_id=None -> tất cả (admin)."""
     with session_scope() as s:
-        rows = s.scalars(select(Project).options(selectinload(Project.scenes)).order_by(Project.created_at.desc()))
-        return [_summary(p) for p in rows]
+        q = select(Project).options(selectinload(Project.scenes)).order_by(Project.created_at.desc())
+        if user_id is not None:
+            q = q.where(Project.user_id == user_id)
+        return [_summary(p) for p in s.scalars(q)]
 
 
 def get_project(project_id: str) -> dict | None:

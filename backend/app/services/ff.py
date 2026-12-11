@@ -45,6 +45,22 @@ def probe_duration(path: Path) -> float:
     raise FFmpegError(f"Không đọc được độ dài của {path.name}")
 
 
+def detect_silences(path: Path, noise_db: float = -42, min_seconds: float = 0.08) -> list[tuple[float, float | None]]:
+    """Các đoạn im lặng (start, end) theo silencedetect; end=None nếu im lặng kéo tới hết file."""
+    p = subprocess.run(
+        [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(path),
+         "-af", f"silencedetect=noise={noise_db}dB:d={min_seconds}", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW,
+    )
+    out: list[tuple[float, float | None]] = []
+    for kind, val in re.findall(r"silence_(start|end): (-?[\d.]+)", p.stderr):
+        if kind == "start":
+            out.append((max(0.0, float(val)), None))
+        elif out and out[-1][1] is None:
+            out[-1] = (out[-1][0], float(val))
+    return out
+
+
 def probe_video_size(path: Path) -> tuple[int, int] | None:
     p = subprocess.run(
         [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(path)],

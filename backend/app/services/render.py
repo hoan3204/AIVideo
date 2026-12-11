@@ -17,12 +17,11 @@ from pathlib import Path
 
 from PIL import Image
 
-import config
-import ff
-import project_store
-import providers
-from jobs import BaseTask
-from voice import cues_to_srt, parse_srt
+from app.core import config
+from app.services import ff, providers
+from app.services.jobs import BaseTask
+from app.services.voice import cues_to_srt, parse_srt
+from app.stores import project_store
 
 MEDIA_RE = re.compile(r"^scene_(\d{3})\.(png|jpg|jpeg|webp|mp4)$", re.I)
 AUDIO_RE = re.compile(r"^scene_(\d{3})\.mp3$", re.I)
@@ -120,8 +119,9 @@ def _sub_style(aspect: str) -> str:
 class RenderTask(BaseTask):
     kind = "render"
 
-    def __init__(self, project_id: str, aspect_ratio: str, subtitles: bool, motion: bool, concurrency: int):
-        super().__init__(project_id)
+    def __init__(self, project_id: str, aspect_ratio: str, subtitles: bool, motion: bool, concurrency: int,
+                 user_id: int | None = None):
+        super().__init__(project_id, user_id)
         self.assets = project_assets(project_id)
         self.aspect = detect_aspect(self.assets) if aspect_ratio == "auto" else aspect_ratio
         self.subtitles = subtitles
@@ -136,6 +136,9 @@ class RenderTask(BaseTask):
                          "media_type": s["media_type"], "error": None}
             for s in self.items
         }
+
+    def detail(self) -> str:
+        return f"{self.aspect} · phụ đề {'bật' if self.subtitles else 'tắt'} · motion {'bật' if self.motion else 'tắt'}"
 
     # ---------------------------------------------------------- ffmpeg ---
     def on_stop(self) -> None:
