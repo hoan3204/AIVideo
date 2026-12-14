@@ -37,18 +37,12 @@ export function parsePrompts(text) {
 /* Ảnh mẫu SVG tạo tại chỗ (không cần mạng) cho chế độ mô phỏng */
 function mockMedia(index, aspect) {
   const [w, h] = aspect === '9:16' ? [540, 960] : [960, 540]
-  const hue = (index * 47) % 360
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
-    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="hsl(${hue},70%,45%)"/>
-      <stop offset="1" stop-color="hsl(${(hue + 60) % 360},70%,20%)"/>
-    </linearGradient></defs>
-    <rect width="100%" height="100%" fill="url(#g)"/>
-    <circle cx="${w * 0.75}" cy="${h * 0.3}" r="${Math.min(w, h) * 0.18}" fill="rgba(255,255,255,0.15)"/>
+    <rect width="100%" height="100%" fill="#d4d4d4"/>
     <text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" font-family="Segoe UI, sans-serif"
-      font-size="${Math.min(w, h) * 0.18}" font-weight="700" fill="rgba(255,255,255,0.9)">#${index}</text>
-    <text x="50%" y="${h * 0.66}" text-anchor="middle" font-family="Segoe UI, sans-serif"
-      font-size="${Math.min(w, h) * 0.05}" fill="rgba(255,255,255,0.7)">MOCK ${aspect}</text>
+      font-size="${Math.min(w, h) * 0.12}" fill="#404040">Cảnh ${index}</text>
+    <text x="50%" y="${h * 0.62}" text-anchor="middle" font-family="Segoe UI, sans-serif"
+      font-size="${Math.min(w, h) * 0.05}" fill="#525252">Ảnh mô phỏng ${aspect}</text>
   </svg>`
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 }
@@ -225,7 +219,7 @@ export function useJobRunner() {
           log(`Không gọi được backend (${err.message}), chuyển sang mô phỏng`, 'warn')
         }
       }
-      log('Lưu ý: chế độ mô phỏng cục bộ không lưu dự án — các tab Voice / Ghép Video sẽ không thấy lô này.', 'warn')
+      log('Lưu ý: chế độ mô phỏng cục bộ không lưu dự án — trang Tạo giọng đọc và Ghép video sẽ không thấy lô này.', 'warn')
       runLocalMock(items, payload)
     },
     [running, backend, log, runRemote, runLocalMock],

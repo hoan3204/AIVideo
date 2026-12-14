@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ClipboardPaste, Copy, Check, Loader2, X, AlertTriangle, CheckCircle2, Upload } from 'lucide-react'
 import { apiError } from '../hooks/useTask'
 import { api } from '../api'
 
@@ -91,7 +90,7 @@ export function parseScript(text) {
   const notes = offLength.length
     ? `${offLength.length} cảnh có lời thoại ngoài khoảng ${MIN_WORDS}-${MAX_WORDS} từ (cảnh ${offLength
         .map((s) => s.scene_number)
-        .join(', ')}) — vẫn nạp được.`
+        .join(', ')}). Vẫn nạp được.`
     : null
   const language = ['vi', 'en'].includes(data.language) ? data.language : null
   const sheet = typeof data.character_sheet === 'string' ? data.character_sheet.replace(/\s+/g, ' ').trim() : ''
@@ -129,7 +128,7 @@ export default function ImportScriptModal({ open, onClose, form, styleLabel, has
       setCopied(true)
       setTimeout(() => setCopied(false), 1800)
     } catch {
-      setError('Trình duyệt chặn quyền copy — hãy cho phép clipboard rồi thử lại.')
+      setError('Trình duyệt chặn quyền sao chép. Hãy cho phép rồi thử lại.')
     }
   }
 
@@ -146,7 +145,7 @@ export default function ImportScriptModal({ open, onClose, form, styleLabel, has
           title: parsed.title,
           scenes: parsed.scenes,
           language,
-          topic: form.topic?.trim() || null,
+          topic: null, // không gửi chữ trong ô Chủ đề: đó có thể là chủ đề của dự án khác
           character_sheet: parsed.character_sheet,
         }),
       })
@@ -156,14 +155,14 @@ export default function ImportScriptModal({ open, onClose, form, styleLabel, has
       setText('')
       onClose()
     } catch (e) {
-      setError(e.message === 'Failed to fetch' ? 'Không kết nối được backend (cổng 8000).' : e.message)
+      setError(e.message === 'Failed to fetch' ? 'Không kết nối được máy chủ (cổng 8000).' : e.message)
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center p-6" onClick={() => !saving && onClose()}>
+    <div className="modal-backdrop" onClick={() => !saving && onClose()}>
       <div
         className="panel w-full max-w-3xl max-h-full flex flex-col"
         role="dialog"
@@ -171,28 +170,23 @@ export default function ImportScriptModal({ open, onClose, form, styleLabel, has
         aria-labelledby="import-script-title"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-4 h-12 border-b border-zinc-800 shrink-0">
-          <h3 id="import-script-title" className="flex items-center gap-2 font-semibold text-zinc-100">
-            <ClipboardPaste className="size-4 text-violet-400" /> Dán JSON Kịch Bản
-          </h3>
-          <button onClick={onClose} disabled={saving} className="text-zinc-500 hover:text-zinc-200" title="Đóng (Esc)">
-            <X className="size-4" />
+        <div className="panel-header">
+          <h2 id="import-script-title" className="panel-title">
+            Nhập kịch bản từ JSON
+          </h2>
+          <button onClick={onClose} disabled={saving} className="btn btn-sm">
+            Đóng
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
-          <div className="flex items-start justify-between gap-3">
-            <p className="text-xs leading-relaxed text-zinc-400">
-              Viết kịch bản ở ngoài (VD: Claude Web) rồi dán kết quả JSON vào đây. Bấm{' '}
-              <span className="text-zinc-200">"Mẫu Prompt hỏi Claude"</span> để copy hướng dẫn đúng định dạng của app
-              (đã điền sẵn chủ đề, số cảnh, ngôn ngữ và phong cách đang chọn).
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
+          <div className="flex items-start justify-between gap-4">
+            <p>
+              Dán kịch bản dạng JSON vào ô bên dưới. Nếu muốn nhờ Claude viết, nhấn "Sao chép prompt mẫu" rồi gửi cho
+              Claude. Prompt đã có sẵn chủ đề, số cảnh, ngôn ngữ và phong cách đang chọn.
             </p>
-            <button
-              onClick={copyPrompt}
-              className="shrink-0 flex items-center gap-1.5 px-3 h-8 rounded-md text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700"
-            >
-              {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
-              {copied ? 'Đã copy prompt' : 'Mẫu Prompt hỏi Claude'}
+            <button onClick={copyPrompt} className="btn btn-sm shrink-0">
+              {copied ? 'Đã sao chép' : 'Sao chép prompt mẫu'}
             </button>
           </div>
 
@@ -203,53 +197,36 @@ export default function ImportScriptModal({ open, onClose, form, styleLabel, has
             autoFocus
             spellCheck={false}
             rows={16}
+            aria-label="Nội dung JSON"
             placeholder={'{\n  "title": "Tiêu đề video",\n  "scenes": [\n    { "scene_number": 1, "narration": "...", "image_prompt": "..." }\n  ]\n}'}
-            className="input resize-y font-mono text-xs leading-relaxed min-h-64"
+            className="input resize-y font-mono !text-xs min-h-64"
           />
 
-          {parsed && !parsed.ok && (
-            <div className="flex items-start gap-2 p-2.5 rounded-md bg-red-500/10 text-red-300 text-xs ring-1 ring-red-500/30">
-              <AlertTriangle className="size-3.5 shrink-0 mt-0.5" /> {parsed.error}
-            </div>
-          )}
+          {parsed && !parsed.ok && <div className="notice notice-error">{parsed.error}</div>}
           {parsed?.ok && (
-            <div className="space-y-1.5">
-              <div className="flex items-start gap-2 p-2.5 rounded-md bg-emerald-500/10 text-emerald-300 text-xs ring-1 ring-emerald-500/30">
-                <CheckCircle2 className="size-3.5 shrink-0 mt-0.5" />
-                <span>
-                  Hợp lệ: <span className="font-semibold">"{parsed.title}"</span> · {parsed.scenes.length} cảnh
-                  {parsed.character_sheet ? ' · có character_sheet' : ' · chưa có character_sheet'}
-                </span>
-              </div>
-              {parsed.notes && (
-                <div className="flex items-start gap-2 p-2.5 rounded-md bg-amber-500/10 text-amber-300 text-xs ring-1 ring-amber-500/30">
-                  <AlertTriangle className="size-3.5 shrink-0 mt-0.5" /> {parsed.notes}
-                </div>
-              )}
+            <div className="notice notice-ok">
+              Hợp lệ: "{parsed.title}", {parsed.scenes.length} cảnh,{' '}
+              {parsed.character_sheet ? 'có mô tả nhân vật' : 'chưa có mô tả nhân vật'}.
             </div>
           )}
+          {parsed?.ok && parsed.notes && <div className="notice">{parsed.notes}</div>}
           {error && (
-            <div className="flex items-start gap-2 p-2.5 rounded-md bg-red-500/10 text-red-300 text-xs ring-1 ring-red-500/30">
-              <AlertTriangle className="size-3.5 shrink-0 mt-0.5" /> {error}
+            <div role="alert" className="notice notice-error">
+              {error}
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-t border-zinc-800 shrink-0">
-          <span className="text-[11px] text-zinc-500">
-            {hasScript ? 'Kịch bản đang hiển thị sẽ được thay bằng kịch bản mới.' : 'Kịch bản sẽ được lưu vào Lịch sử dự án.'}
+        <div className="flex items-center justify-between gap-3 p-3 border-t border-neutral-300 shrink-0">
+          <span className="hint">
+            {hasScript ? 'Kịch bản đang hiển thị sẽ bị thay bằng kịch bản mới.' : 'Kịch bản sẽ được lưu vào danh sách dự án.'}
           </span>
           <div className="flex gap-2">
-            <button onClick={onClose} disabled={saving} className="h-9 px-4 rounded-md bg-zinc-800 hover:bg-zinc-700 text-sm">
+            <button onClick={onClose} disabled={saving} className="btn">
               Huỷ
             </button>
-            <button
-              onClick={submit}
-              disabled={!parsed?.ok || saving}
-              className="flex items-center gap-2 h-9 px-4 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold disabled:opacity-40 disabled:hover:bg-violet-600"
-            >
-              {saving ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
-              Nạp kịch bản
+            <button onClick={submit} disabled={!parsed?.ok || saving} className="btn btn-primary">
+              {saving ? 'Đang lưu...' : 'Nạp kịch bản'}
             </button>
           </div>
         </div>

@@ -98,7 +98,7 @@ GROQ_TIMEOUT_SECONDS = int(_env("GROQ_TIMEOUT_SECONDS", "60"))
 CF_TEXT_MODEL = _env("CF_TEXT_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
 
 # --- Voice (edge-tts) ---
-TTS_MAX_RETRIES = int(_env("TTS_MAX_RETRIES", "3"))
+TTS_MAX_RETRIES = int(_env("TTS_MAX_RETRIES", "5"))
 
 # --- Ghép video (FFmpeg qua imageio-ffmpeg) ---
 RENDER_FPS = int(_env("RENDER_FPS", "30"))

@@ -20,7 +20,7 @@ export function useProjects() {
         setError(null)
       }
     } catch {
-      if (my === seq.current) setError('Không tải được danh sách dự án (backend offline?)')
+      if (my === seq.current) setError('Không tải được danh sách dự án. Kiểm tra lại máy chủ.')
     } finally {
       if (my === seq.current) setLoading(false)
     }

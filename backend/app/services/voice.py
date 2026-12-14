@@ -19,9 +19,26 @@ from app.services import ff
 from app.services.jobs import BaseTask
 from app.stores import project_store
 
+# edge-tts chỉ có 2 giọng tiếng Việt gốc (Hoài My, Nam Minh). Các "giọng" chữa lành / tâm lý bên dưới là
+# preset: giọng gốc + tốc độ/cao độ đã chỉnh (đọc chậm, trầm, ấm hơn). Tốc độ người dùng chọn được cộng thêm.
+# Giọng Multilingual (Ava, Andrew...) đọc được tiếng Việt với chất giọng khác hẳn, nhưng có thể hơi lơ lớ.
 VOICES = [
     {"id": "vi-VN-HoaiMyNeural", "label": "Hoài My (Nữ · Tiếng Việt)", "lang": "vi", "gender": "Female"},
     {"id": "vi-VN-NamMinhNeural", "label": "Nam Minh (Nam · Tiếng Việt)", "lang": "vi", "gender": "Male"},
+    {"id": "vi-healing-hoaimy", "label": "Hoài My · Chữa lành (nhẹ nhàng, chậm)", "lang": "vi", "gender": "Female",
+     "base": "vi-VN-HoaiMyNeural", "rate": -12, "pitch": -4},
+    {"id": "vi-confide-hoaimy", "label": "Hoài My · Tâm sự (trầm, ấm)", "lang": "vi", "gender": "Female",
+     "base": "vi-VN-HoaiMyNeural", "rate": -8, "pitch": -10},
+    {"id": "vi-meditate-hoaimy", "label": "Hoài My · Thiền định (rất chậm)", "lang": "vi", "gender": "Female",
+     "base": "vi-VN-HoaiMyNeural", "rate": -22, "pitch": -6},
+    {"id": "vi-warm-namminh", "label": "Nam Minh · Trầm ấm (podcast tâm lý)", "lang": "vi", "gender": "Male",
+     "base": "vi-VN-NamMinhNeural", "rate": -10, "pitch": -6},
+    {"id": "vi-healing-namminh", "label": "Nam Minh · Chữa lành (chậm, êm)", "lang": "vi", "gender": "Male",
+     "base": "vi-VN-NamMinhNeural", "rate": -18, "pitch": -10},
+    {"id": "vi-ava-multi", "label": "Ava · Ấm áp, quan tâm (Nữ · đa ngôn ngữ, thử nghiệm)", "lang": "vi",
+     "gender": "Female", "base": "en-US-AvaMultilingualNeural", "rate": -8},
+    {"id": "vi-andrew-multi", "label": "Andrew · Trầm ấm (Nam · đa ngôn ngữ, thử nghiệm)", "lang": "vi",
+     "gender": "Male", "base": "en-US-AndrewMultilingualNeural", "rate": -8},
     {"id": "en-US-JennyNeural", "label": "Jenny (Female · English US)", "lang": "en", "gender": "Female"},
     {"id": "en-US-AriaNeural", "label": "Aria (Female · English US)", "lang": "en", "gender": "Female"},
     {"id": "en-US-GuyNeural", "label": "Guy (Male · English US)", "lang": "en", "gender": "Male"},
@@ -30,6 +47,14 @@ VOICES = [
     {"id": "en-GB-RyanNeural", "label": "Ryan (Male · English UK)", "lang": "en", "gender": "Male"},
 ]
 VOICE_IDS = {v["id"] for v in VOICES}
+_VOICE_BY_ID = {v["id"]: v for v in VOICES}
+
+
+def resolve_voice(voice_id: str, rate: int) -> tuple[str, str, str]:
+    """Preset -> (giọng edge-tts thật, rate "+N%", pitch "+NHz"); rate người dùng cộng dồn vào preset."""
+    v = _VOICE_BY_ID.get(voice_id, {})
+    total = max(-50, min(50, rate + v.get("rate", 0)))
+    return v.get("base", voice_id), f"{total:+d}%", f"{v.get('pitch', 0):+d}Hz"
 
 MAX_WORDS_PER_CUE = 8
 MAX_CHARS_PER_CUE = 42
@@ -132,11 +157,13 @@ def parse_srt(srt: str) -> list[tuple[float, float, str]]:
 # ------------------------------------------------------------------ TTS ---
 
 
-async def synthesize(text: str, voice: str, rate: str) -> tuple[bytes, list[tuple[float, float, str]]]:
+async def synthesize(text: str, voice: str, rate: str, pitch: str = "+0Hz",
+                     retries: int | None = None) -> tuple[bytes, list[tuple[float, float, str]]]:
+    retries = retries or config.TTS_MAX_RETRIES
     last_err: Exception | None = None
-    for attempt in range(1, config.TTS_MAX_RETRIES + 1):
+    for attempt in range(1, retries + 1):
         try:
-            com = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
+            com = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch, boundary="WordBoundary")
             audio = bytearray()
             words: list[tuple[float, float, str]] = []
             async for ch in com.stream():
@@ -148,11 +175,11 @@ async def synthesize(text: str, voice: str, rate: str) -> tuple[bytes, list[tupl
             if not audio:
                 raise RuntimeError("edge-tts không trả về audio")
             return bytes(audio), words
-        except Exception as e:  # dịch vụ hay đóng kết nối tạm thời -> thử lại
+        except Exception as e:  # dịch vụ hay đóng kết nối (close code 1006) tạm thời -> chờ lâu dần rồi thử lại
             last_err = e
-            if attempt < config.TTS_MAX_RETRIES:
-                await asyncio.sleep(1.5 * attempt + random.random())
-    raise RuntimeError(f"edge-tts thất bại sau {config.TTS_MAX_RETRIES} lần: {last_err}")
+            if attempt < retries:
+                await asyncio.sleep(min(2 ** attempt, 20) + random.uniform(0, 1.5))
+    raise RuntimeError(f"edge-tts thất bại sau {retries} lần: {last_err}")
 
 
 class VoiceTask(BaseTask):
@@ -164,6 +191,7 @@ class VoiceTask(BaseTask):
         super().__init__(project_id, user_id)
         self.voice = voice
         self.rate = f"{rate:+d}%"
+        self.tts_voice, self.tts_rate, self.tts_pitch = resolve_voice(voice, rate)
         self.concurrency = max(1, min(concurrency, 8))
         self.audio_dir = self.out_dir / "audio"
         self.audio_dir.mkdir(exist_ok=True)
@@ -190,7 +218,8 @@ class VoiceTask(BaseTask):
     def to_dict(self) -> dict:
         return {**super().to_dict(), "voice": self.voice, "rate": self.rate}
 
-    async def _process(self, scene: dict, sem: asyncio.Semaphore, slots: asyncio.Queue) -> bool:
+    async def _process(self, scene: dict, sem: asyncio.Semaphore, slots: asyncio.Queue,
+                       retries: int | None = None) -> bool:
         index, text = scene["index"], scene["text"]
         async with sem:
             worker = await slots.get()
@@ -199,7 +228,8 @@ class VoiceTask(BaseTask):
                                  audio_url=None, srt_url=None, duration=None)
                 self.log(f"[Luồng {worker}] Đọc cảnh #{index} ({len(text.split())} từ)...")
                 t0 = time.monotonic()
-                audio, words = await synthesize(text, self.voice, self.rate)
+                audio, words = await synthesize(text, self.tts_voice, self.tts_rate, self.tts_pitch,
+                                                retries=retries)
                 self.patch_scene(index, progress=70)
                 name = f"scene_{index:03d}"
                 mp3 = self.audio_dir / f"{name}.mp3"
@@ -240,8 +270,27 @@ class VoiceTask(BaseTask):
         slots: asyncio.Queue = asyncio.Queue()
         for i in range(1, self.concurrency + 1):
             slots.put_nowait(i)
-        self._tasks = [asyncio.create_task(self._process(s, sem, slots)) for s in self.scenes.values()]
+        scenes = list(self.scenes.values())
+        self._tasks = [asyncio.create_task(self._process(s, sem, slots)) for s in scenes]
         results = await asyncio.gather(*self._tasks, return_exceptions=True)
+
+        # lượt cứu: dịch vụ hay chặn khi gọi dồn dập -> nghỉ một lúc rồi đọc lại từng cảnh lỗi, 1 luồng
+        retry = [s for s, r in zip(scenes, results) if r is False]
+        if retry and not self._stopped:
+            self.log(f"{len(retry)} cảnh lỗi — nghỉ 8s rồi thử lại lần lượt từng cảnh (1 luồng)...", "warn")
+            for _ in range(16):  # nghỉ 8s, vẫn phản hồi nút Dừng
+                if self._stopped:
+                    break
+                await asyncio.sleep(0.5)
+            if not self._stopped:
+                one, slot = asyncio.Semaphore(1), asyncio.Queue()
+                slot.put_nowait(1)
+                self._tasks = [asyncio.create_task(self._process(s, one, slot, retries=config.TTS_MAX_RETRIES + 2))
+                               for s in retry]
+                again = await asyncio.gather(*self._tasks, return_exceptions=True)
+                fixed = {s["index"]: r for s, r in zip(retry, again)}
+                results = [fixed.get(s["index"], r) for s, r in zip(scenes, results)]
+
         ok = sum(1 for r in results if r is True)
         failed = sum(1 for r in results if r is False)
         if self._stopped:

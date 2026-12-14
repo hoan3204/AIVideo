@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, Clapperboard, Film, Lock, RefreshCw, Shield, Timer, Unlock, Users, X } from 'lucide-react'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { apiError } from '../hooks/useTask'
 import { fmtDateTime } from '../hooks/useProjects'
 import TaskChart from './TaskChart'
-import { StatCard, TaskTable, fmtDuration } from './AccountPanel'
+import { StatTable, TaskTable, fmtDuration } from './AccountPanel'
 
 export default function AdminPanel({ active }) {
   const { user: me } = useAuth()
@@ -51,125 +50,144 @@ export default function AdminPanel({ active }) {
   return (
     <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
       {msg && (
-        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs bg-red-500/10 text-red-300 ring-1 ring-inset ring-red-500/30">
+        <div role="alert" className="notice notice-error">
           <span>{msg}</span>
-          <button onClick={() => setMsg(null)} aria-label="Đóng thông báo"><X className="size-3.5" /></button>
+          <button onClick={() => setMsg(null)} className="link shrink-0">
+            Đóng
+          </button>
         </div>
       )}
 
-      <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(180px,1fr))]">
-        <StatCard icon={Users} label="Người dùng" value={stats?.users ?? '—'} hint={stats ? `${stats.active_users} đang hoạt động` : null} />
-        <StatCard icon={Clapperboard} label="Dự án" value={stats?.projects ?? '—'} hint={stats ? `${stats.generated_scenes} cảnh đã tạo` : null} />
-        <StatCard icon={Film} label="Video thành phẩm" value={stats?.final_videos ?? '—'} hint={stats ? `Tổng ${fmtDuration(stats.video_seconds)}` : null} />
-        <StatCard icon={Activity} label="Tác vụ đã chạy" value={stats ? totalTasks : '—'} hint={stats ? `${errTasks} lỗi · ${totalTasks ? Math.round(((totalTasks - errTasks) / totalTasks) * 100) : 100}% thành công` : null} />
-        <StatCard icon={Timer} label="Ghép video TB" value={stats?.avg_render_seconds != null ? fmtDuration(stats.avg_render_seconds) : '—'} />
-      </div>
-
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_300px]">
-        <TaskChart data={stats?.per_day || []} title="Tác vụ toàn hệ thống · 14 ngày" />
-        <section className="panel">
-          <div className="panel-header">Model được dùng nhiều nhất</div>
-          <div className="p-3 flex flex-col gap-2.5">
-            {!stats?.top_models?.length && <span className="text-sm text-zinc-600">Chưa có dữ liệu</span>}
-            {stats?.top_models?.map((m) => {
-              const max = stats.top_models[0].count
-              return (
-                <div key={m.model} className="text-xs">
-                  <div className="flex justify-between text-zinc-300 mb-1">
-                    <span className="truncate">{m.model}</span>
-                    <span className="tabular-nums">{m.count}</span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-zinc-800">
-                    <div className="h-full rounded-full bg-[#338ced]" style={{ width: `${(m.count / max) * 100}%` }} />
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </section>
-      </div>
-
-      <section className="panel">
+      <section className="panel shrink-0">
         <div className="panel-header">
-          <span className="flex items-center gap-2"><Users className="size-3.5" /> Người dùng
-            <span className="normal-case tracking-normal font-medium text-violet-400">{users.length}</span>
-          </span>
-          <div className="flex items-center gap-2 normal-case tracking-normal font-normal">
+          <span className="panel-title">Người dùng ({users.length})</span>
+          <div className="flex items-center gap-2">
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Tìm email / tên..."
-              className="h-7 w-52 px-2 rounded-md bg-zinc-950 border border-zinc-800 text-xs text-zinc-200 outline-none placeholder:text-zinc-600"
+              placeholder="Tìm theo email hoặc tên"
+              aria-label="Tìm người dùng"
+              className="input !w-56 !py-1"
             />
-            <button onClick={load} className="p-1.5 rounded-md hover:bg-zinc-800 text-zinc-400" aria-label="Làm mới">
-              <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <button onClick={load} className="btn btn-sm">
+              {loading ? 'Đang tải...' : 'Làm mới'}
             </button>
           </div>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="text-zinc-500">
-              <tr className="text-left">
-                <th className="font-medium px-3 py-2">#</th>
-                <th className="font-medium px-3 py-2">Họ tên</th>
-                <th className="font-medium px-3 py-2">Email</th>
-                <th className="font-medium px-3 py-2">Vai trò</th>
-                <th className="font-medium px-3 py-2 text-right">Dự án</th>
-                <th className="font-medium px-3 py-2">Đăng nhập gần nhất</th>
-                <th className="font-medium px-3 py-2">Trạng thái</th>
-                <th className="font-medium px-3 py-2 text-right">Thao tác</th>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Họ tên</th>
+                <th>Email</th>
+                <th>Vai trò</th>
+                <th className="num">Số dự án</th>
+                <th>Đăng nhập gần nhất</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
               </tr>
             </thead>
-            <tbody className="text-zinc-300">
+            <tbody>
               {shown.map((u) => {
                 const self = u.id === me.id
                 return (
-                  <tr key={u.id} className="border-t border-zinc-800/70">
-                    <td className="px-3 py-1.5 text-zinc-500 tabular-nums">{u.id}</td>
-                    <td className="px-3 py-1.5">{u.full_name}{self && <span className="text-violet-400"> (bạn)</span>}</td>
-                    <td className="px-3 py-1.5">{u.email}</td>
-                    <td className="px-3 py-1.5">
+                  <tr key={u.id}>
+                    <td className="tabular-nums">{u.id}</td>
+                    <td>
+                      {u.full_name}
+                      {self && ' (bạn)'}
+                    </td>
+                    <td>{u.email}</td>
+                    <td>
                       <select
                         value={u.role}
                         disabled={self}
                         onChange={(e) => patch(u, { role: e.target.value })}
-                        className="h-6 px-1.5 rounded bg-zinc-950 border border-zinc-800 text-xs disabled:opacity-60"
+                        className="input !w-auto !py-1"
                         aria-label={`Vai trò của ${u.email}`}
                       >
                         <option value="user">Người dùng</option>
                         <option value="admin">Quản trị viên</option>
                       </select>
                     </td>
-                    <td className="px-3 py-1.5 text-right tabular-nums">{u.project_count}</td>
-                    <td className="px-3 py-1.5 whitespace-nowrap">{u.last_login_at ? fmtDateTime(u.last_login_at) : '—'}</td>
-                    <td className="px-3 py-1.5">
-                      {u.is_active ? (
-                        <span className="px-1.5 py-0.5 rounded ring-1 ring-inset text-emerald-300 bg-emerald-500/10 ring-emerald-500/30">Hoạt động</span>
-                      ) : (
-                        <span className="px-1.5 py-0.5 rounded ring-1 ring-inset text-red-300 bg-red-500/10 ring-red-500/30 inline-flex items-center gap-1"><Lock className="size-3" />Đã khoá</span>
-                      )}
+                    <td className="num">{u.project_count}</td>
+                    <td className="whitespace-nowrap">{u.last_login_at ? fmtDateTime(u.last_login_at) : '—'}</td>
+                    <td>
+                      <span className={`badge ${u.is_active ? 'badge-done' : 'badge-error'}`}>
+                        {u.is_active ? 'Hoạt động' : 'Đã khoá'}
+                      </span>
                     </td>
-                    <td className="px-3 py-1.5 text-right">
+                    <td>
                       {!self && (
-                        <button
-                          onClick={() => patch(u, { is_active: !u.is_active })}
-                          className="inline-flex items-center gap-1 px-2 h-6 rounded bg-zinc-800 hover:bg-zinc-700"
-                        >
-                          {u.is_active ? <><Lock className="size-3" /> Khoá</> : <><Unlock className="size-3" /> Mở khoá</>}
+                        <button onClick={() => patch(u, { is_active: !u.is_active })} className="btn btn-sm">
+                          {u.is_active ? 'Khoá' : 'Mở khoá'}
                         </button>
                       )}
-                      {self && <Shield className="size-3.5 inline text-violet-400" aria-label="Tài khoản của bạn" />}
                     </td>
                   </tr>
                 )
               })}
+              {shown.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="!py-6 text-center text-neutral-600">
+                    {loading ? 'Đang tải...' : 'Không tìm thấy người dùng.'}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
       </section>
 
-      <section className="panel">
-        <div className="panel-header">Nhật ký tác vụ gần đây</div>
+      <div className="grid gap-3 lg:grid-cols-2 shrink-0">
+        <StatTable
+          rows={[
+            ['Người dùng', stats?.users, stats && `${stats.active_users} đang hoạt động`],
+            ['Dự án', stats?.projects, stats && `${stats.generated_scenes} cảnh đã tạo`],
+            ['Video đã ghép', stats?.final_videos, stats && `Tổng thời lượng ${fmtDuration(stats.video_seconds)}`],
+            [
+              'Tác vụ đã chạy',
+              stats && totalTasks,
+              stats &&
+                `${errTasks} lỗi, ${totalTasks ? Math.round(((totalTasks - errTasks) / totalTasks) * 100) : 100}% thành công`,
+            ],
+            ['Thời gian ghép trung bình', stats && fmtDuration(stats.avg_render_seconds)],
+          ]}
+        />
+        <section className="panel">
+          <div className="panel-header">
+            <span className="panel-title">Model dùng nhiều nhất</span>
+          </div>
+          {stats?.top_models?.length ? (
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th className="num">Số lần dùng</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stats.top_models.map((m) => (
+                  <tr key={m.model}>
+                    <td>{m.model}</td>
+                    <td className="num">{m.count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <div className="empty">Chưa có dữ liệu.</div>
+          )}
+        </section>
+      </div>
+
+      <TaskChart data={stats?.per_day || []} title="Tác vụ toàn hệ thống trong 14 ngày" />
+
+      <section className="panel shrink-0">
+        <div className="panel-header">
+          <span className="panel-title">Nhật ký tác vụ</span>
+        </div>
         <TaskTable tasks={tasks} showUser />
       </section>
     </div>
