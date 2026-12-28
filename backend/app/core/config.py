@@ -132,8 +132,11 @@ RENDER_SCENE_PADDING = float(_env("RENDER_SCENE_PADDING", "0.4"))  # giây ngh�
 # assets/sfx/<thư mục>/whoosh*.mp3 + boom*.mp3, assets/overlays/*.mp4 (blend kiểu screen)
 ASSETS_DIR = Path(_env("ASSETS_DIR", str(BASE_DIR / "assets")))
 
-# --- Database (SQLite) ---
+# --- Database ---
+# DATABASE_URL có giá trị -> dùng CSDL đó (SQL Server); để trống -> SQLite dự phòng ở DB_PATH
 DB_PATH = Path(_env("DB_PATH", str(BASE_DIR / "autovideo.db")))
+SQLITE_URL = f"sqlite:///{DB_PATH.as_posix()}"
+DATABASE_URL = _env("DATABASE_URL") or SQLITE_URL
 
 # --- Xác thực & phân quyền ---
 def _jwt_secret() -> str:

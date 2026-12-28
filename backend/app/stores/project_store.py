@@ -1,4 +1,4 @@
-"""Truy cập dữ liệu dự án (SQLite) — được gọi từ các tác vụ nền và API.
+"""Truy cập dữ liệu dự án — được gọi từ các tác vụ nền và API.
 
 Mỗi hàm mở 1 phiên ngắn; thao tác đều rất nhỏ nên gọi trực tiếp trong event loop là đủ nhanh.
 """

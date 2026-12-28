@@ -28,7 +28,7 @@ async def lifespan(app: FastAPI):
     init_db()
     added = project_store.sync_from_disk()
     if added:
-        print(f"[db] Đã nhập {added} dự án cũ từ media/ vào SQLite")
+        print(f"[db] Đã nhập {added} dự án cũ từ media/ vào database")
         database._seed_admin()  # gán chủ sở hữu (admin) cho các dự án vừa nhập
     if n := task_store.mark_interrupted():
         print(f"[db] {n} tác vụ bị gián đoạn ở lần chạy trước -> đánh dấu 'stopped'")

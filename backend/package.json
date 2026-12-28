@@ -5,6 +5,8 @@
   "scripts": {
     "dev": ".venv\\Scripts\\python.exe -m uvicorn main:app --reload --port 8000",
     "start": ".venv\\Scripts\\python.exe -m uvicorn main:app --port 8000",
+    "db:to-sqlserver": ".venv\\Scripts\\python.exe copy_db.py to-sqlserver",
+    "db:to-sqlite": ".venv\\Scripts\\python.exe copy_db.py to-sqlite",
     "test": ".venv\\Scripts\\python.exe -m pytest",
     "setup": "(if not exist .venv\\Scripts\\python.exe py -3 -m venv .venv) && .venv\\Scripts\\python.exe -m pip install -r requirements.txt -r requirements-dev.txt && (if not exist .env copy .env.example .env)"
   }

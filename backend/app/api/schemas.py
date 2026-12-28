@@ -22,7 +22,7 @@ class ScriptMeta(BaseModel):
 
 class JobRequest(BaseModel):
     prompts: list[str] = Field(min_length=1, max_length=500)
-    model: str = "cf-flux-schnell"
+    model: str = Field("cf-flux-schnell", max_length=60)  # = độ dài cột projects.model
     script: ScriptMeta | None = None
     media_type: Literal["image", "video"] = "image"
     aspect_ratio: Literal["16:9", "9:16"] = "16:9"
