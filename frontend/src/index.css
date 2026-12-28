@@ -1,8 +1,13 @@
 @import 'tailwindcss';
 
+/* Một màu chủ đạo (primary), còn lại là trắng và xám (neutral).
+   Đỏ nhạt chỉ dùng cho lỗi và nút xoá dự án, cam cho số liệu còn thiếu. */
 @theme {
-  --font-sans: 'Inter', 'Segoe UI', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  --font-sans: system-ui, 'Segoe UI', Roboto, Arial, sans-serif;
+  --font-mono: Consolas, 'Courier New', monospace;
+  --color-primary: #1d5c96;
+  --color-primary-dark: #174a79;
+  --color-primary-light: #e8f0f7;
 }
 
 html,
@@ -12,39 +17,134 @@ body,
 }
 
 body {
-  @apply bg-zinc-950 text-zinc-200 antialiased;
+  @apply bg-neutral-100 text-neutral-800 text-sm;
   overflow: hidden;
 }
 
-/* Thanh cuộn mảnh kiểu ứng dụng desktop */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: #3f3f46 transparent;
-}
-*::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-*::-webkit-scrollbar-thumb {
-  background: #3f3f46;
-  border-radius: 4px;
-}
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.panel {
-  @apply bg-zinc-900 border border-zinc-800 rounded-lg;
+@layer base {
+  button:not(:disabled),
+  select:not(:disabled),
+  label:has(input[type='checkbox']:not(:disabled)),
+  label:has(input[type='radio']:not(:disabled)) {
+    cursor: pointer;
+  }
+  input[type='checkbox'],
+  input[type='radio'],
+  input[type='range'] {
+    accent-color: var(--color-primary);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 1px;
+  }
 }
 
-.panel-header {
-  @apply flex items-center justify-between gap-2 px-3 h-9 border-b border-zinc-800 text-xs font-semibold uppercase tracking-wider text-zinc-400 shrink-0;
-}
+@layer components {
+  .panel {
+    @apply bg-white border border-neutral-300 rounded;
+  }
 
-.field-label {
-  @apply flex items-center gap-1.5 text-xs font-medium text-zinc-400 mb-1.5;
-}
+  .panel-header {
+    @apply flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1.5 min-h-10 border-b border-neutral-300 shrink-0;
+  }
 
-.input {
-  @apply w-full bg-zinc-950 border border-zinc-800 rounded-md px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500/40 transition;
+  .panel-title {
+    @apply font-semibold text-neutral-900;
+  }
+
+  .field-label {
+    @apply block text-sm font-medium text-neutral-700 mb-1;
+  }
+
+  .hint {
+    @apply text-xs text-neutral-600;
+  }
+
+  .input {
+    @apply w-full bg-white border border-neutral-400 rounded px-2.5 py-1.5 text-sm text-neutral-900 placeholder:text-neutral-500 disabled:bg-neutral-100 disabled:text-neutral-600;
+  }
+  .input:focus {
+    outline: 1px solid var(--color-primary);
+    outline-offset: 0;
+    border-color: var(--color-primary);
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center h-9 px-3.5 rounded border border-neutral-400 bg-white text-sm text-neutral-800 whitespace-nowrap hover:bg-neutral-100 disabled:opacity-50 disabled:hover:bg-white;
+  }
+  .btn-primary {
+    @apply border-primary bg-primary text-white hover:bg-primary-dark disabled:hover:bg-primary;
+  }
+  .btn-sm {
+    @apply h-7 px-2.5 text-xs;
+  }
+
+  .btn-danger {
+    @apply border-red-300 bg-red-50 text-red-700 hover:bg-red-100 disabled:hover:bg-red-50;
+  }
+
+  .text-error {
+    @apply text-red-700;
+  }
+  .text-missing {
+    @apply text-orange-700 font-semibold;
+  }
+
+  .link {
+    @apply text-primary hover:underline disabled:opacity-50 disabled:no-underline;
+  }
+
+  .table {
+    @apply w-full text-sm border-collapse;
+  }
+  .table th {
+    @apply bg-neutral-100 text-left font-semibold text-neutral-700 px-3 py-2 border-b border-neutral-300 whitespace-nowrap;
+  }
+  .table td {
+    @apply px-3 py-2 border-b border-neutral-200 align-middle;
+  }
+  .table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .table .num {
+    @apply text-right tabular-nums;
+  }
+
+  .badge {
+    @apply inline-block px-1.5 py-0.5 rounded border border-neutral-300 bg-white text-xs text-neutral-700 whitespace-nowrap;
+  }
+  .badge-active {
+    @apply border-primary text-primary;
+  }
+  .badge-done {
+    @apply border-primary-light bg-primary-light text-primary-dark;
+  }
+  .badge-error {
+    @apply border-red-200 bg-red-50 text-red-700;
+  }
+
+  .notice {
+    @apply flex items-start justify-between gap-3 px-3 py-2 rounded border border-neutral-300 bg-neutral-100 text-sm text-neutral-800;
+  }
+  .notice-error {
+    @apply border-red-300 bg-red-50 text-red-800;
+  }
+  .notice-ok {
+    @apply border-primary bg-primary-light text-primary-dark;
+  }
+
+  .progress {
+    @apply h-2 rounded-sm bg-neutral-200 overflow-hidden;
+  }
+  .progress > div {
+    @apply h-full bg-primary;
+  }
+
+  .modal-backdrop {
+    @apply fixed inset-0 z-50 bg-black/50 grid place-items-center p-6;
+  }
+
+  .empty {
+    @apply px-4 py-10 text-center text-neutral-600;
+  }
 }

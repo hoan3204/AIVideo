@@ -60,6 +60,7 @@ async def create_voice(req: VoiceRequest, user: CurrentUser = Depends(check_quot
     task = manager.add(voice.VoiceTask(
         project_id=req.project_id, items=[i.model_dump() for i in req.items],
         voice=req.voice, rate=req.rate, concurrency=req.concurrency, user_id=user.id,
+        trim_silence=req.trim_silence,
     ))
     return {"job_id": task.id, "project_id": task.project_id}
 

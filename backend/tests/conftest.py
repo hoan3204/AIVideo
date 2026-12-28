@@ -2,6 +2,9 @@
 
 Toàn bộ test chạy trên DB SQLite và thư mục media TẠM, ở chế độ MOCK (không gọi API thật, không cần mạng).
 Biến môi trường phải được đặt TRƯỚC khi import các module của backend.
+
+Chạy cùng bộ test trên SQL Server: đặt TEST_DATABASE_URL trỏ tới một database RIÊNG có chữ "test" trong tên
+(toàn bộ bảng trong đó bị xoá và tạo lại mỗi lần chạy).
 """
 import os
 import sys
@@ -14,13 +17,17 @@ import pytest
 
 _TMP = Path(tempfile.mkdtemp(prefix="autovideo_test_"))
 os.environ.update({
+    "DATABASE_URL": os.getenv("TEST_DATABASE_URL", ""),  # trống = SQLite tạm
     "DB_PATH": str(_TMP / "test.db"),
     "MEDIA_DIR": str(_TMP / "media"),
     "APP_MODE": "mock",
     "MOCK_DELAY_SECONDS": "0",
     "GEMINI_API_KEY": "",
+    "GROQ_API_KEY": "",
     "GOOGLE_API_KEY": "",
     "HF_TOKEN": "",
+    "CF_USAGE_FILE": str(_TMP / "cf_usage.json"),
+    "SCRIPT_LOG_FILE": str(_TMP / "script.log"),
     "JWT_SECRET": "test-secret-key-for-pytest-only-0123456789",
     "ADMIN_EMAIL": "admin@test.local",
     "ADMIN_PASSWORD": "Admin@123",
@@ -32,6 +39,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastapi.testclient import TestClient  # noqa: E402
 
 import main  # noqa: E402
+from app.core import database  # noqa: E402
+
+if database.engine.dialect.name != "sqlite":
+    if "test" not in (database.engine.url.database or "").lower():
+        raise RuntimeError("TEST_DATABASE_URL phải trỏ tới database có chữ 'test' trong tên (dữ liệu sẽ bị xoá)")
+    database.create_tables(database.engine)
+    database.Base.metadata.drop_all(database.engine)
 
 ADMIN = {"email": "admin@test.local", "password": "Admin@123"}
 

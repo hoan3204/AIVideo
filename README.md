@@ -20,12 +20,12 @@ Mục lục:
 
 | Nhóm | Chức năng |
 |---|---|
-| **Kịch bản AI** | Sinh kịch bản N cảnh bằng Google Gemini (6 phong cách, tiếng Việt và tiếng Anh). Mỗi cảnh gồm lời thoại và prompt hình ảnh. Có model dự phòng khi model chính lỗi 404/429/503, và tự dùng kịch bản mẫu khi không có API key. |
+| **Kịch bản AI** | Sinh kịch bản ngắn (khoảng 150 chữ) gồm N cảnh bằng Groq, tự chuyển sang Gemini Flash-Lite khi Groq lỗi (6 phong cách, tiếng Việt và tiếng Anh). Mỗi cảnh gồm lời thoại và prompt hình ảnh. Có model dự phòng khi model chính lỗi 404/429/503, và tự dùng kịch bản mẫu khi không có API key. |
 | **Ảnh / video hàng loạt** | Tạo song song nhiều cảnh (giới hạn số luồng bằng `asyncio.Semaphore`). Nhà cung cấp: Cloudflare Workers AI & Hugging Face FLUX.1-schnell, Pollinations, Google Imagen; video qua Fal.ai và Replicate (Veo, Kling, Hailuo). Khi hết credit thì tự chuyển nhà cung cấp. |
 | **Giọng đọc** | Text-to-speech bằng edge-tts (giọng Việt và Anh, chỉnh được tốc độ). Tạo phụ đề SRT khớp từng từ dựa trên word-boundary. |
 | **Hậu kỳ** | Dùng FFmpeg ghép ảnh/video với audio. Có hiệu ứng chuyển động Ken Burns, phụ đề burn-in, xuất 16:9 hoặc 9:16, và kèm file SRT tổng. |
 | **Realtime** | Tiến độ từng cảnh và log được đẩy qua WebSocket. Hỗ trợ dừng tác vụ giữa chừng. |
-| **Quản lý dự án** | Lưu lịch sử dự án vào SQLite. Mở lại dự án để làm tiếp, đổi tên, xoá, xem video. |
+| **Quản lý dự án** | Lưu lịch sử dự án vào SQL Server (SQLite làm dự phòng). Mở lại dự án để làm tiếp, đổi tên, xoá, xem video. |
 | **Tài khoản** | Đăng ký, đăng nhập (JWT), hồ sơ, đổi mật khẩu. Mỗi người dùng có kho dự án riêng. |
 | **Hạn mức** | Mỗi người dùng được chạy tối đa N tác vụ trong 24 giờ (cấu hình được); admin không bị giới hạn. |
 | **Thống kê** | Người dùng xem thống kê cá nhân. Admin xem toàn hệ thống: biểu đồ tác vụ theo ngày, tỉ lệ thành công, thời gian ghép trung bình, model dùng nhiều nhất. |
@@ -38,7 +38,7 @@ flowchart LR
     U[Trình duyệt] -->|HTTP :5173| FE[Frontend<br/>React 19 · Vite · Tailwind 4]
     FE -->|REST + JWT /api| BE[Backend<br/>Python · FastAPI]
     FE <-->|WebSocket /ws/jobs?token=| BE
-    BE -->|SQLAlchemy 2| DB[(SQLite<br/>autovideo.db)]
+    BE -->|SQLAlchemy 2| DB[(SQL Server<br/>dự phòng: SQLite)]
     BE -->|file| MD[/media/&lt;project_id&gt;/]
     BE -->|HTTPS| GM[Google Gemini<br/>kịch bản · Imagen]
     BE -->|HTTPS| IMG[Hugging Face FLUX<br/>Pollinations]
@@ -52,10 +52,11 @@ flowchart LR
 ```
 backend/
 ├── main.py                 # Điểm khởi động: tạo app, lifespan, CORS, gắn các router
+├── copy_db.py              # Chép dữ liệu hai chiều SQLite ↔ SQL Server
 ├── app/
 │   ├── core/               # Hạ tầng dùng chung
 │   │   ├── config.py       #   đọc .env
-│   │   ├── database.py     #   kết nối SQLite, migration, tạo admin mặc định
+│   │   ├── database.py     #   kết nối SQL Server / SQLite, tạo bảng, tạo admin mặc định
 │   │   └── security.py     #   bcrypt, JWT, chống dò mật khẩu
 │   ├── models.py           # Bảng ORM: users, projects, scenes, task_runs
 │   ├── stores/             # Tầng truy cập dữ liệu
@@ -64,7 +65,7 @@ backend/
 │   │   └── task_store.py   #   nhật ký tác vụ, hạn mức, thống kê
 │   ├── services/           # Nghiệp vụ
 │   │   ├── jobs.py         #   BaseTask / JobManager: tác vụ nền song song + sự kiện realtime
-│   │   ├── script_ai.py    #   kịch bản Gemini
+│   │   ├── script_ai.py    #   kịch bản Groq → Gemini
 │   │   ├── providers.py    #   nhà cung cấp ảnh/video AI
 │   │   ├── voice.py        #   edge-tts + phụ đề
 │   │   ├── render.py       #   ghép video
@@ -132,7 +133,7 @@ sequenceDiagram
 sequenceDiagram
     participant FE as Frontend
     participant BE as Backend
-    participant DB as SQLite
+    participant DB as SQL Server
     FE->>BE: POST /api/auth/login {email, password}
     BE->>BE: Kiểm tra số lần sai (IP + email)
     BE->>DB: SELECT users WHERE email
@@ -214,9 +215,11 @@ erDiagram
     }
 ```
 
-- Xoá dự án thì các cảnh bị xoá theo (`ON DELETE CASCADE`, bật `PRAGMA foreign_keys`), kèm toàn bộ thư mục `media/<id>/`.
-- SQLite chạy ở chế độ `WAL` để đọc và ghi đồng thời giữa event loop và luồng FFmpeg.
-- **Migration tự động**: với DB tạo trước khi có tính năng đăng nhập, lúc khởi động hệ thống sẽ thêm cột `projects.user_id`, tạo admin mặc định và gán các dự án cũ cho admin.
+- Xoá dự án thì các cảnh bị xoá theo (`ON DELETE CASCADE`; với SQLite phải bật `PRAGMA foreign_keys`), kèm toàn bộ thư mục `media/<id>/`.
+- Cột chứa chữ do người dùng hoặc AI viết có kiểu `NVARCHAR` (SQLAlchemy `Unicode`/`UnicodeText`) để giữ đủ dấu tiếng Việt. Thời gian lưu theo UTC, kiểu `DATETIMEOFFSET`.
+- SQL Server bật `READ_COMMITTED_SNAPSHOT`, nên truy vấn đọc không phải chờ tác vụ nền đang ghi. SQLite dùng chế độ `WAL` cho cùng mục đích.
+- Ảnh, audio và video nằm trong `media/`; database chỉ lưu đường dẫn.
+- **Migration tự động**: với file SQLite tạo trước khi có tính năng đăng nhập, lúc khởi động hệ thống sẽ thêm cột `projects.user_id`, tạo admin mặc định và gán các dự án cũ cho admin.
 
 ## 5. Phân quyền & bảo mật
 
@@ -285,6 +288,23 @@ Lần chạy đầu, hệ thống tạo tài khoản admin **`admin@autovideo.lo
 
 **Chạy demo không cần API key**: đặt `APP_MODE=mock` (hoặc chọn model "Mock"). Khi đó kịch bản dùng bản mẫu và ảnh được vẽ bằng Pillow. Phần voice (edge-tts) và ghép video (FFmpeg) vẫn chạy thật.
 
+### Cơ sở dữ liệu
+
+Để trống `DATABASE_URL` thì backend chạy bằng SQLite (`backend/autovideo.db`), không cần cài gì thêm. Để dùng SQL Server:
+
+1. Cài SQL Server (bản Express là đủ) và [ODBC Driver 17 for SQL Server](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server).
+2. Bỏ dấu `#` ở dòng `DATABASE_URL` trong `backend/.env` (mẫu có sẵn trong `.env.example`). Database và các bảng được tạo tự động ở lần chạy đầu.
+3. Có dữ liệu SQLite cũ thì chép sang **trước** khi khởi động backend:
+
+```bash
+npm run db:to-sqlserver     # autovideo.db -> SQL Server
+npm run db:to-sqlite        # SQL Server -> autovideo.db (cập nhật bản dự phòng)
+```
+
+Hai CSDL **không tự đồng bộ**. Lệnh chép thay thế toàn bộ dữ liệu ở đích: nó hỏi lại, sao lưu đích vào `backend/backups/`, rồi so khớp từng dòng trước khi commit. Hãy tắt backend khi chạy.
+
+Khi SQL Server gặp sự cố: thêm `#` trước dòng `DATABASE_URL` rồi khởi động lại backend, hệ thống chạy bằng SQLite với dữ liệu của lần `db:to-sqlite` gần nhất. Dòng log `[db] Đang dùng ...` cho biết đang dùng CSDL nào.
+
 ## 8. Cấu hình `.env`
 
 Xem đầy đủ trong `backend/.env.example`. Các nhóm chính:
@@ -292,7 +312,8 @@ Xem đầy đủ trong `backend/.env.example`. Các nhóm chính:
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `APP_MODE` | `auto` | `auto` / `mock` / `real` |
-| `GEMINI_API_KEY` | — | Kịch bản Gemini và ảnh Imagen |
+| `GROQ_API_KEY` | — | Kịch bản AI (nhà cung cấp mặc định) |
+| `GEMINI_API_KEY` | — | Kịch bản dự phòng (Gemini Flash-Lite) và ảnh Imagen |
 | `CF_ACCOUNT_ID`, `CF_API_TOKEN` | — | Ảnh FLUX.1-schnell qua Cloudflare Workers AI (model mặc định) |
 | `HF_TOKEN` | — | Ảnh FLUX.1-schnell qua Hugging Face |
 | `FAL_KEY` / `REPLICATE_API_TOKEN` | — | Video AI |
@@ -302,17 +323,20 @@ Xem đầy đủ trong `backend/.env.example`. Các nhóm chính:
 | `DAILY_TASK_QUOTA` | `30` | Số tác vụ mỗi user trong 24 giờ (0 = không giới hạn) |
 | `LOGIN_MAX_FAILS` / `LOGIN_LOCK_SECONDS` | `5` / `300` | Chống dò mật khẩu |
 | `ALLOW_REGISTER` | `true` | Cho phép tự đăng ký |
-| `DB_PATH` / `MEDIA_DIR` | `autovideo.db` / `media` | Nơi lưu dữ liệu |
+| `DATABASE_URL` | trống (= SQLite) | Chuỗi kết nối SQL Server |
+| `DB_PATH` / `MEDIA_DIR` | `autovideo.db` / `media` | File SQLite / thư mục ảnh, audio, video |
 
 ## 9. Kiểm thử
 
 ```bash
 cd backend
 pip install -r requirements-dev.txt
-python -m pytest            # 47 test, khoảng 15 giây, không cần mạng hay API key
+python -m pytest            # 121 test, khoảng 1 phút, không cần mạng hay API key
 ```
 
-Bộ test chạy trên DB và thư mục media **tạm**, ở chế độ Mock:
+Bộ test chạy trên DB SQLite và thư mục media **tạm**, ở chế độ Mock. Muốn chạy trên SQL Server thì đặt `TEST_DATABASE_URL` trỏ tới một database riêng có chữ `test` trong tên (dữ liệu trong đó bị xoá mỗi lần chạy).
+
+Các file chính:
 
 | File | Nội dung | Số test |
 |---|---|---|
@@ -320,10 +344,11 @@ Bộ test chạy trên DB và thư mục media **tạm**, ở chế độ Mock:
 | `tests/test_auth.py` | Đăng ký (trùng email, dữ liệu sai, không tự nâng quyền), đăng nhập, khoá sau 5 lần sai, endpoint bắt buộc token, hồ sơ, đổi mật khẩu | 11 |
 | `tests/test_permissions.py` | Cách ly dữ liệu giữa người dùng (project, job, WebSocket), quyền admin, khoá tài khoản, cấp/thu quyền, không tự hạ quyền | 10 |
 | `tests/test_pipeline.py` | Kịch bản Mock, validate job, chạy lô ảnh end-to-end, gắn lời thoại, đổi tên/xoá dự án, `project_id` không hợp lệ, render khi chưa có voice, thống kê, hạn mức 24 giờ | 11 |
+| `tests/test_database.py` | Giữ dấu tiếng Việt, chép dữ liệu hai chiều, huỷ khi chép lỗi, nâng cấp file SQLite cũ | 6 |
 
 ## 10. Hạn chế & hướng phát triển
 
 - File trong `/media` được phục vụ tĩnh, chỉ bảo vệ bằng tên thư mục ngẫu nhiên 12 ký tự hex. Có thể nâng cấp lên URL có chữ ký và thời hạn.
 - Job đang chạy chỉ nằm trong bộ nhớ của một tiến trình. Muốn chạy nhiều máy thì cần hàng đợi (Celery/RQ với Redis).
-- SQLite phù hợp quy mô đồ án. SQLAlchemy cho phép chuyển sang PostgreSQL mà ít phải sửa code.
+- SQL Server Express giới hạn 10 GB mỗi database, đủ dùng vì media lưu ngoài database.
 - Hướng phát triển: đăng trực tiếp lên YouTube/TikTok qua OAuth, nhạc nền tự động, sửa và tạo lại từng cảnh, mẫu video theo ngành, ước tính chi phí API cho mỗi video.

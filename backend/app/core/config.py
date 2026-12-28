@@ -24,7 +24,7 @@ MEDIA_DIR = Path(_env("MEDIA_DIR", str(BASE_DIR / "media")))
 MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 
 
-# auto: model "mock-*" -> mock; ảnh thật -> Pollinations (miễn phí);
+# auto: model "mock-*" -> mock; ảnh thật -> Cloudflare → Hugging Face Space (miễn phí);
 #       video thật -> Fal.ai/Replicate nếu có key, không có key thì tự lùi về mock.
 # mock: luôn giả lập.   real: luôn gọi API thật (báo lỗi nếu thiếu key).
 APP_MODE = _env("APP_MODE", "auto").lower()
@@ -49,6 +49,20 @@ CF_API_TOKEN = _env("CF_API_TOKEN")
 CF_IMAGE_MODEL = _env("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell")
 CF_STEPS = int(_env("CF_STEPS", "4"))  # 1-8
 CF_TIMEOUT_SECONDS = int(_env("CF_TIMEOUT_SECONDS", "120"))
+# Số request ảnh gửi Cloudflare cùng lúc (toàn server) — nhiều hơn dễ dính 429 "gọi quá nhanh"
+CF_MAX_CONCURRENCY = max(1, int(_env("CF_MAX_CONCURRENCY", "2")))
+# Bộ đếm neuron trong ngày (reset 0h UTC = 7h sáng giờ VN): đạt ngưỡng này thì tự chuyển sang HF Space
+CF_DAILY_NEURON_LIMIT = float(_env("CF_DAILY_NEURON_LIMIT", "9000"))
+# Ước lượng neuron cho 1 ảnh flux-1-schnell 1024x1024: 4 tile 512² x 4.8 + steps x 9.6 (bảng giá Workers AI)
+CF_NEURONS_PER_IMAGE = float(_env("CF_NEURONS_PER_IMAGE", str(4 * 4.8 + max(1, min(CF_STEPS, 8)) * 9.6)))
+CF_USAGE_FILE = Path(_env("CF_USAGE_FILE", str(BASE_DIR / ".cf_usage.json")))
+# Hugging Face Space (Gradio, ZeroGPU miễn phí) — gọi qua gradio_client, dùng HF_TOKEN để tính quota theo tài khoản
+HF_SPACE_ID = _env("HF_SPACE_ID", "black-forest-labs/FLUX.1-schnell")
+HF_SPACE_API = _env("HF_SPACE_API", "/infer")
+HF_SPACE_CONCURRENCY = max(1, int(_env("HF_SPACE_CONCURRENCY", "1")))
+HF_SPACE_TIMEOUT_SECONDS = int(_env("HF_SPACE_TIMEOUT_SECONDS", "300"))
+# Sau khi hết ZeroGPU quota: không gọi lại Space trong khoảng này (nếu thông báo lỗi không nói rõ thời gian chờ)
+HF_SPACE_QUOTA_COOLDOWN = int(_env("HF_SPACE_QUOTA_COOLDOWN", "900"))
 
 # --- Video ---
 VIDEO_PROVIDER = _env("VIDEO_PROVIDER", "auto").lower()  # auto | fal | replicate
@@ -82,23 +96,33 @@ def video_provider() -> str | None:
         return "replicate"
     return None
 
-# --- Kịch bản AI (Gemini) ---
+# --- Kịch bản AI: Groq (mặc định) -> Gemini Flash-Lite -> Cloudflare -> Mock ---
+# Groq: miễn phí, rất nhanh — https://console.groq.com/keys
+GROQ_API_KEY = _env("GROQ_API_KEY")
+# Groq không còn model Llama sinh văn bản (kiểm tra 12/2026); Qwen trả token đầu nhanh nhất và tắt được suy luận
+GROQ_TEXT_MODEL = _env("GROQ_TEXT_MODEL", "qwen/qwen3.8-27b")
+# Model dự phòng khi model chính bị Groq ngừng cung cấp (404 / decommissioned)
+GROQ_TEXT_FALLBACKS = [m.strip() for m in _env(
+    "GROQ_TEXT_FALLBACKS", "openai/gpt-oss-20b").split(",") if m.strip()]
+GROQ_MAX_TOKENS = int(_env("GROQ_MAX_TOKENS", "400"))
+GROQ_TIMEOUT_SECONDS = float(_env("GROQ_TIMEOUT_SECONDS", "10"))  # quá hạn -> sang Gemini
+# Dự phòng #1 khi Groq lỗi: Gemini Flash-Lite
 GEMINI_TEXT_MODEL = _env("GEMINI_TEXT_MODEL", "gemini-3.5-flash-lite")
 # Model dự phòng khi model chính bị ngừng (404) hoặc quá tải (503/429)
 GEMINI_TEXT_FALLBACKS = [m.strip() for m in _env(
-    "GEMINI_TEXT_FALLBACKS", "gemini-3.5-flash,gemini-3.8-flash,gemini-flash-latest").split(",") if m.strip()]
-# Dự phòng #1 khi Gemini lỗi / quá tải: Groq (miễn phí, rất nhanh) — https://console.groq.com/keys
-GROQ_API_KEY = _env("GROQ_API_KEY")
-GROQ_TEXT_MODEL = _env("GROQ_TEXT_MODEL", "llama-3.3-70b-versatile")
-# Model dự phòng khi model chính bị Groq ngừng cung cấp (404 / decommissioned)
-GROQ_TEXT_FALLBACKS = [m.strip() for m in _env(
-    "GROQ_TEXT_FALLBACKS", "openai/gpt-oss-120b,qwen/qwen3.8-27b").split(",") if m.strip()]
-GROQ_TIMEOUT_SECONDS = int(_env("GROQ_TIMEOUT_SECONDS", "60"))
+    "GEMINI_TEXT_FALLBACKS", "gemini-3.5-flash").split(",") if m.strip()]
+# Thời gian chờ tối đa cho Gemini; quá hạn / 503 / 429 -> bỏ qua mọi model Gemini còn lại, sang Cloudflare ngay.
+# (Không dùng gemini-3.8-flash: model suy luận, mất 100–225 giây cho một kịch bản.)
+GEMINI_TIMEOUT_SECONDS = float(_env("GEMINI_TIMEOUT_SECONDS", "12"))
+# Log mỗi lần tạo kịch bản (model nào viết, mất bao giây, model nào bị bỏ qua); để trống = chỉ in ra console
+SCRIPT_LOG_FILE = _env("SCRIPT_LOG_FILE", str(BASE_DIR / "logs" / "script.log"))
 # Dự phòng #2: LLM trên Cloudflare Workers AI (dùng chung CF_ACCOUNT_ID / CF_API_TOKEN)
 CF_TEXT_MODEL = _env("CF_TEXT_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
 
 # --- Voice (edge-tts) ---
-TTS_MAX_RETRIES = int(_env("TTS_MAX_RETRIES", "3"))
+TTS_MAX_RETRIES = int(_env("TTS_MAX_RETRIES", "5"))
+# edge-tts mặc định chờ 60s khi dịch vụ im lặng -> cắt sớm để thử lại nhanh (1 cảnh thường xong trong < 10s)
+TTS_RECEIVE_TIMEOUT = int(_env("TTS_RECEIVE_TIMEOUT", "20"))
 
 # --- Ghép video (FFmpeg qua imageio-ffmpeg) ---
 RENDER_FPS = int(_env("RENDER_FPS", "30"))
@@ -108,8 +132,11 @@ RENDER_SCENE_PADDING = float(_env("RENDER_SCENE_PADDING", "0.4"))  # giây ngh�
 # assets/sfx/<thư mục>/whoosh*.mp3 + boom*.mp3, assets/overlays/*.mp4 (blend kiểu screen)
 ASSETS_DIR = Path(_env("ASSETS_DIR", str(BASE_DIR / "assets")))
 
-# --- Database (SQLite) ---
+# --- Database ---
+# DATABASE_URL có giá trị -> dùng CSDL đó (SQL Server); để trống -> SQLite dự phòng ở DB_PATH
 DB_PATH = Path(_env("DB_PATH", str(BASE_DIR / "autovideo.db")))
+SQLITE_URL = f"sqlite:///{DB_PATH.as_posix()}"
+DATABASE_URL = _env("DATABASE_URL") or SQLITE_URL
 
 # --- Xác thực & phân quyền ---
 def _jwt_secret() -> str:

@@ -1,16 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronDown, Check, Film, ImageOff, RefreshCw, FolderOpen, Search, Loader2 } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import { fmtDateTime } from '../hooks/useProjects'
 
 function Thumb({ p, className = 'w-16' }) {
   return (
-    <div className={`${className} aspect-video shrink-0 rounded bg-zinc-950 border border-zinc-800 overflow-hidden grid place-items-center`}>
+    <div className={`${className} aspect-video shrink-0 bg-neutral-100 border border-neutral-300 overflow-hidden grid place-items-center text-xs text-neutral-600`}>
       {p?.thumbnail_url && p.thumbnail_type === 'image' ? (
         <img src={p.thumbnail_url} alt="" loading="lazy" className="size-full object-cover" />
       ) : p?.thumbnail_url ? (
-        <Film className="size-4 text-sky-400" />
+        'Video'
       ) : (
-        <ImageOff className="size-4 text-zinc-700" />
+        'Trống'
       )}
     </div>
   )
@@ -19,27 +19,20 @@ function Thumb({ p, className = 'w-16' }) {
 function Meta({ p }) {
   return (
     <div className="min-w-0 flex-1 text-left">
-      <div className="text-sm text-zinc-100 truncate">{p.title || p.project_id}</div>
-      <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 truncate">
-        <span>{fmtDateTime(p.created_at)}</span>
-        <span>·</span>
-        <span className={p.media_count ? 'text-emerald-400/90' : ''}>{p.media_count} ảnh</span>
-        <span>·</span>
-        <span className={p.audio_count ? 'text-sky-400/90' : ''}>{p.audio_count} voice</span>
-        {p.final_video_url && <span className="text-violet-300">· ✓ video</span>}
-        {p.running && (
-          <span className="flex items-center gap-0.5 text-amber-400">
-            · <Loader2 className="size-3 animate-spin" /> đang chạy
-          </span>
-        )}
+      <div className="text-neutral-900" title={p.title || p.project_id}>
+        {p.title || p.project_id}
       </div>
-      <div className="font-mono text-[10px] text-zinc-600">{p.project_id}</div>
+      <div className="hint">{fmtDateTime(p.created_at)}</div>
+      <div className="hint">
+        {p.media_count} ảnh, {p.audio_count} giọng đọc{p.final_video_url && ', có video'}
+        {p.running && <span className="text-primary"> (đang chạy)</span>}
+      </div>
     </div>
   )
 }
 
-/** Hộp chọn "Chọn Dự Án / Lô Ảnh" có ảnh xem trước và thời gian tạo. */
-export default function ProjectPicker({ value, onChange, projects, onRefresh, loading, disabled, label = 'Chọn Dự Án / Lô Ảnh' }) {
+/** Hộp chọn dự án có ảnh xem trước và thời gian tạo. */
+export default function ProjectPicker({ value, onChange, projects, onRefresh, loading, disabled, label = 'Dự án' }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const [pos, setPos] = useState(null)
@@ -86,18 +79,10 @@ export default function ProjectPicker({ value, onChange, projects, onRefresh, lo
 
   return (
     <div ref={ref} className="relative min-w-0">
-      <div className="field-label flex justify-between">
-        <span className="flex items-center gap-1.5">
-          <FolderOpen className="size-3.5" /> {label}
-        </span>
-        <button
-          type="button"
-          onClick={onRefresh}
-          className="text-zinc-500 hover:text-zinc-200"
-          title="Làm mới danh sách"
-          aria-label="Làm mới danh sách dự án"
-        >
-          <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
+      <div className="flex justify-between">
+        <span className="field-label">{label}</span>
+        <button type="button" onClick={onRefresh} className="link mb-1" aria-label="Làm mới danh sách dự án">
+          {loading ? 'Đang tải...' : 'Làm mới'}
         </button>
       </div>
       <button
@@ -111,7 +96,7 @@ export default function ProjectPicker({ value, onChange, projects, onRefresh, lo
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={label}
-        className="w-full flex items-center gap-2.5 p-2 rounded-md bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-left disabled:opacity-60 focus:border-violet-500 outline-none"
+        className="input flex items-center gap-2.5 text-left"
       >
         {current ? (
           <>
@@ -119,33 +104,31 @@ export default function ProjectPicker({ value, onChange, projects, onRefresh, lo
             <Meta p={current} />
           </>
         ) : (
-          <span className="flex-1 py-2.5 px-1 text-sm text-zinc-500">
-            {value ? `Dự án ${value} (đang tải...)` : '— Chưa chọn dự án —'}
-          </span>
+          <span className="flex-1 text-neutral-600">{value ? `Dự án ${value}` : 'Chưa chọn dự án'}</span>
         )}
-        <ChevronDown className={`size-4 text-zinc-500 shrink-0 transition ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown className="size-4 text-neutral-600 shrink-0" />
       </button>
 
       {open && pos && (
         <div
           ref={menuRef}
           style={{ position: 'fixed', left: pos.left, top: pos.top, width: pos.width, maxHeight: pos.maxHeight }}
-          className="z-50 flex flex-col rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl shadow-black/60"
+          className="z-50 flex flex-col rounded border border-neutral-400 bg-white"
         >
-          <div className="p-2 border-b border-zinc-800 flex items-center gap-2">
-            <Search className="size-3.5 text-zinc-500" />
+          <div className="p-2 border-b border-neutral-300">
             <input
               autoFocus
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Tìm theo tên, chủ đề, mã dự án..."
-              className="flex-1 bg-transparent text-sm outline-none placeholder:text-zinc-600"
+              placeholder="Tìm theo tên, chủ đề, mã dự án"
+              aria-label="Tìm dự án"
+              className="input"
             />
           </div>
-          <ul role="listbox" className="flex-1 min-h-0 overflow-y-auto p-1">
-            {list.length === 0 && <li className="p-3 text-xs text-zinc-500">Không có dự án nào.</li>}
+          <ul role="listbox" className="flex-1 min-h-0 overflow-y-auto">
+            {list.length === 0 && <li className="p-3 text-neutral-600">Không có dự án nào.</li>}
             {list.map((p) => (
-              <li key={p.project_id}>
+              <li key={p.project_id} className="border-b border-neutral-200 last:border-b-0">
                 <button
                   type="button"
                   role="option"
@@ -154,13 +137,12 @@ export default function ProjectPicker({ value, onChange, projects, onRefresh, lo
                     onChange(p.project_id)
                     setOpen(false)
                   }}
-                  className={`w-full flex items-center gap-2.5 p-2 rounded-md hover:bg-zinc-800 ${
-                    p.project_id === value ? 'bg-violet-600/15 ring-1 ring-inset ring-violet-500/30' : ''
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 ${
+                    p.project_id === value ? 'bg-primary-light' : 'hover:bg-neutral-100'
                   }`}
                 >
                   <Thumb p={p} className="w-20" />
                   <Meta p={p} />
-                  {p.project_id === value && <Check className="size-4 text-violet-400 shrink-0" />}
                 </button>
               </li>
             ))}

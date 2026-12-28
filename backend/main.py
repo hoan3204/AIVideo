@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import admin, auth, jobs, projects, studio
 from app.core import config, database
 from app.core.database import init_db
+from app.services import script_ai
 from app.services.jobs import manager
 from app.stores import project_store, task_store
 
@@ -27,7 +28,7 @@ async def lifespan(app: FastAPI):
     init_db()
     added = project_store.sync_from_disk()
     if added:
-        print(f"[db] Đã nhập {added} dự án cũ từ media/ vào SQLite")
+        print(f"[db] Đã nhập {added} dự án cũ từ media/ vào database")
         database._seed_admin()  # gán chủ sở hữu (admin) cho các dự án vừa nhập
     if n := task_store.mark_interrupted():
         print(f"[db] {n} tác vụ bị gián đoạn ở lần chạy trước -> đánh dấu 'stopped'")
@@ -62,7 +63,7 @@ async def health():
             "imagen": bool(config.GEMINI_API_KEY),
             "huggingface": bool(config.HF_TOKEN),
             "video": config.video_provider(),
-            "script": "gemini" if config.GEMINI_API_KEY else "mock",
+            "script": script_ai.active_engine(),
         },
         "running_jobs": sum(1 for j in manager.jobs.values() if j.status == "running"),
     }

@@ -22,7 +22,7 @@ class ScriptMeta(BaseModel):
 
 class JobRequest(BaseModel):
     prompts: list[str] = Field(min_length=1, max_length=500)
-    model: str = "cf-flux-schnell"
+    model: str = Field("cf-flux-schnell", max_length=60)  # = độ dài cột projects.model
     script: ScriptMeta | None = None
     media_type: Literal["image", "video"] = "image"
     aspect_ratio: Literal["16:9", "9:16"] = "16:9"
@@ -80,6 +80,7 @@ class VoiceRequest(BaseModel):
     voice: str = "vi-VN-HoaiMyNeural"
     rate: int = Field(0, ge=-50, le=50)
     concurrency: int = Field(3, ge=1, le=8)
+    trim_silence: bool = True  # cắt khoảng lặng ngay sau khi đọc từng cảnh
 
     @field_validator("voice")
     @classmethod

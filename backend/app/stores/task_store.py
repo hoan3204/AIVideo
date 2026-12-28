@@ -1,7 +1,7 @@
 """Bảng `task_runs`: nhật ký tác vụ nền — phục vụ hạn mức theo ngày và thống kê cho admin."""
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import Date, cast, func, select
 
 from app.core.database import session_scope
 from app.models import Project, Scene, TaskRun, User, utcnow
@@ -83,7 +83,9 @@ def stats(days: int = 14, user_id: int | None = None) -> dict:
                                              .group_by(TaskRun.kind, TaskRun.status), TaskRun.user_id)):
             by_kind.setdefault(kind, {})[status] = n
 
-        day = func.date(TaskRun.started_at)
+        # SQLite lưu ngày giờ dạng chuỗi nên phải dùng date(); SQL Server không có hàm này -> CAST AS DATE
+        sqlite = s.get_bind().dialect.name == "sqlite"
+        day = func.date(TaskRun.started_at) if sqlite else cast(TaskRun.started_at, Date)
         per_day_rows = s.execute(own(select(day, TaskRun.kind, func.count()).where(TaskRun.started_at >= since)
                                      .group_by(day, TaskRun.kind), TaskRun.user_id)).all()
         per_day = {}
@@ -91,6 +93,7 @@ def stats(days: int = 14, user_id: int | None = None) -> dict:
             d = (since + timedelta(days=i)).date().isoformat()
             per_day[d] = {"date": d, "media": 0, "voice": 0, "render": 0}
         for d, kind, n in per_day_rows:
+            d = str(d)  # SQL Server trả về kiểu date, SQLite trả về chuỗi
             if d in per_day:
                 per_day[d][kind] = n
 
@@ -107,5 +110,5 @@ def stats(days: int = 14, user_id: int | None = None) -> dict:
         }
         if user_id is None:
             out["users"] = s.scalar(select(func.count()).select_from(User)) or 0
-            out["active_users"] = s.scalar(select(func.count()).select_from(User).where(User.is_active.is_(True))) or 0
+            out["active_users"] = s.scalar(select(func.count()).select_from(User).where(User.is_active)) or 0
         return out

@@ -1,70 +1,49 @@
 import { useEffect, useState } from 'react'
-import {
-  Clapperboard, Play, Square, RefreshCw, Download, Captions, Move, Layers, Film,
-  Image as ImageIcon, Music, CheckCircle2, AlertTriangle, RectangleHorizontal, RectangleVertical, Wand2,
-  Scissors, Shuffle, Type, Sparkles, Vibrate, AudioLines, Timer, Zap, ChevronsRight, Flame, FolderOpen,
-} from 'lucide-react'
 import { api } from '../api'
 import ConsoleLog from './ConsoleLog'
-import ProjectPicker from './ProjectPicker'
-import { Segmented } from './PromptForm'
+import { RadioGroup, RangeField } from './PromptForm'
 import { StatusBadge } from './SceneGrid'
 import { STATUS } from '../hooks/useJobRunner'
 import { usePersistentState, useTask } from '../hooks/useTask'
 import { downloadName, fetchProject } from '../hooks/useProjects'
 
-function Toggle({ checked, onChange, disabled, icon: Icon, label, hint }) {
+function Checkbox({ checked, onChange, disabled, label, hint }) {
   return (
-    <label className={`flex items-start gap-3 ${disabled ? 'opacity-60' : 'cursor-pointer'}`}>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        disabled={disabled}
-        onClick={() => onChange(!checked)}
-        className={`mt-0.5 relative w-9 h-5 shrink-0 rounded-full transition ${checked ? 'bg-violet-600' : 'bg-zinc-700'}`}
-      >
-        <span
-          className={`absolute top-0.5 size-4 rounded-full bg-white shadow transition-all ${checked ? 'left-[18px]' : 'left-0.5'}`}
-        />
-      </button>
+    <label className={`flex items-start gap-2 ${disabled ? 'opacity-60' : ''}`}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={() => onChange(!checked)} className="mt-1" />
       <span>
-        <span className="flex items-center gap-1.5 text-sm text-zinc-200">
-          <Icon className="size-3.5 text-zinc-400" /> {label}
-        </span>
-        <span className="block text-[11px] text-zinc-600">{hint}</span>
+        {label}
+        <span className="hint block">{hint}</span>
       </span>
     </label>
   )
 }
 
-const PLACEHOLDER = '$ Sẵn sàng. Chọn project rồi nhấn "Ghép Video".'
+const PLACEHOLDER = 'Chưa có nhật ký. Chọn dự án rồi nhấn "Ghép video".'
 
-// Các hiệu ứng "Viral Shorts" — mỗi mục một công tắc (tắt hết = cách ghép video cũ)
+// Các hiệu ứng cho video ngắn — mỗi mục một ô chọn (tắt hết = cách ghép video cũ)
 const VIRAL = [
-  { key: 'shots', icon: Scissors, label: 'Chia nhỏ cảnh thành shot', hint: 'Cảnh > 3s tách shot 1,5–2,5s: cận mặt, toàn cảnh, lia ngang, zoom nhanh' },
-  { key: 'transitions', icon: Shuffle, label: 'Chuyển cảnh theo cảm xúc', hint: 'Flash trắng, glitch, zoom-blur, whip pan, fade đen (xfade)' },
-  { key: 'viral_subs', icon: Type, label: 'Phụ đề kiểu viral', hint: '2–4 chữ mỗi lần, chữ to viền đen, tô vàng từ khoá', needsSubs: true },
-  { key: 'fx', icon: Sparkles, label: 'Hiệu ứng nền', hint: 'Film grain, vignette, letterbox nhẹ, lớp bụi/mưa (screen)' },
-  { key: 'shake', icon: Vibrate, label: 'Camera shake + punch-in', hint: 'Rung máy và zoom 1,1x ở câu hook và câu twist' },
-  { key: 'audio_mix', icon: AudioLines, label: 'Nhạc nền + SFX', hint: 'Nhạc tự giảm ~15 dB khi có giọng; whoosh khi chuyển cảnh, boom ở hook/twist' },
-  { key: 'trim_silence', icon: Timer, label: 'Cắt khoảng lặng, giữ < 60s', hint: 'Bỏ lặng đầu/cuối mỗi câu; quá 60s thì tăng tốc giọng tối đa 1,15x' },
-  { key: 'hook_frame', icon: Zap, label: 'Hook frame', hint: '0,5s đầu không fade: ảnh mạnh nhất + chữ hook lớn' },
-  { key: 'progress_bar', icon: ChevronsRight, label: 'Thanh tiến trình', hint: 'Thanh mỏng chạy dọc mép trên video' },
+  { key: 'shots', label: 'Chia cảnh dài thành nhiều góc quay', hint: 'Cảnh trên 3 giây được tách thành các đoạn 1,5-2,5 giây' },
+  { key: 'transitions', label: 'Chuyển cảnh', hint: 'Chớp trắng, nhiễu hình, zoom mờ, lia nhanh hoặc mờ đen' },
+  { key: 'viral_subs', label: 'Phụ đề chữ to', hint: 'Mỗi lần hiện 2-4 chữ, viền đen, tô vàng từ khoá', needsSubs: true },
+  { key: 'fx', label: 'Hiệu ứng nền', hint: 'Hạt phim, tối góc, viền đen trên dưới, bụi hoặc mưa' },
+  { key: 'shake', label: 'Rung máy', hint: 'Rung và phóng to 1,1 lần ở câu mở đầu và câu bất ngờ' },
+  { key: 'audio_mix', label: 'Nhạc nền và âm thanh hiệu ứng', hint: 'Nhạc tự giảm khoảng 15 dB khi có giọng đọc' },
+  { key: 'trim_silence', label: 'Cắt khoảng lặng, giữ dưới 60 giây', hint: 'Nếu vẫn dài hơn 60 giây thì tăng tốc giọng tối đa 1,15 lần' },
+  { key: 'hook_frame', label: 'Khung hình mở đầu', hint: '0,5 giây đầu hiện ảnh nổi bật nhất kèm chữ lớn' },
+  { key: 'progress_bar', label: 'Thanh tiến trình', hint: 'Thanh mỏng chạy ở mép trên video' },
 ]
 const VIRAL_KEYS = VIRAL.map((v) => v.key)
 
 function AssetSelect({ label, value, onChange, options, emptyLabel, disabled }) {
   return (
     <label className="block">
-      <span className="flex items-center gap-1.5 text-[11px] text-zinc-500 mb-1">
-        <FolderOpen className="size-3" /> {label}
-      </span>
+      <span className="field-label">{label}</span>
       <select
         value={value ?? '__none__'}
         onChange={(e) => onChange(e.target.value === '__none__' ? null : e.target.value)}
         disabled={disabled}
-        className="input text-xs disabled:opacity-60"
+        className="input"
       >
         <option value="__none__">{emptyLabel}</option>
         {options.map((o) => (
@@ -79,7 +58,7 @@ function AssetSelect({ label, value, onChange, options, emptyLabel, disabled }) 
 
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`
 
-export default function RenderPanel({ projectId, setProjectId, projectsApi, active, onChanged }) {
+export default function RenderPanel({ picker, projectId, active, onChanged }) {
   const [cfg, setCfg] = usePersistentState('avs.render.cfg', {
     aspect: 'auto',
     subtitles: true,
@@ -90,8 +69,9 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
     sfx_dir: null,
   })
   const [assets, setAssets] = useState({ music: [], sfx: [], overlays: [] })
-  const [detail, setDetail] = useState(null)
-  const task = useTask()
+  const [savedDetail, setDetail] = useState(null)
+  const detail = savedDetail?.project_id === projectId ? savedDetail : null
+  const task = useTask(projectId)
   const set = (k) => (v) => setCfg((c) => ({ ...c, [k]: v }))
 
   useEffect(() => {
@@ -101,9 +81,10 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
       .catch(() => {})
   }, [active])
 
-  const viralOn = VIRAL_KEYS.filter((k) => cfg[k]).length
-  const isPreset = viralOn === VIRAL_KEYS.length && cfg.aspect === '9:16' && cfg.subtitles
-  // Preset "Viral Shorts": bật sẵn mọi hiệu ứng + khung dọc 9:16
+  // phụ đề chữ to chỉ có tác dụng khi đang bật phụ đề
+  const isOn = (k) => !!cfg[k] && (k !== 'viral_subs' || cfg.subtitles)
+  const viralOn = VIRAL_KEYS.filter(isOn).length
+  // Nút "Bật tất cả": bật sẵn mọi hiệu ứng + khung dọc 9:16
   const applyPreset = () =>
     setCfg((c) => ({
       ...c,
@@ -127,7 +108,7 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
       setDetail(null)
       return
     }
-    if (task.running) return
+    if (task.ownRunning) return
     let alive = true
     fetchProject(projectId)
       .then((d) => alive && setDetail(d))
@@ -135,7 +116,7 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
     return () => {
       alive = false
     }
-  }, [projectId, task.running, active])
+  }, [projectId, task.ownRunning, active])
 
   useEffect(() => {
     if (task.status && task.status !== 'running') onChanged?.()
@@ -143,9 +124,11 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
 
   const scenes = detail?.scenes ?? []
   const withAudio = scenes.filter((s) => s.audio_url)
+  // khung hình đầu của video thường là màu đen -> dùng ảnh cảnh đầu làm ảnh chờ
+  const poster = scenes.find((s) => s.media_type === 'image' && s.media_url)?.media_url
   const missingMedia = withAudio.filter((s) => !s.media_url).length
-  const videoUrl = task.result?.video_url || (!task.running ? detail?.final_video_url : null)
-  const srtUrl = task.result?.srt_url || (!task.running ? detail?.final_srt_url : null)
+  const videoUrl = task.result?.video_url || (!task.ownRunning ? detail?.final_video_url : null)
+  const srtUrl = task.result?.srt_url || (!task.ownRunning ? detail?.final_srt_url : null)
   const segDone = task.scenes.filter((s) => s.status === STATUS.done).length
   const pct = task.scenes.length
     ? Math.round(task.scenes.reduce((a, s) => a + (s.status === STATUS.done ? 100 : s.progress || 0), 0) / task.scenes.length)
@@ -158,209 +141,172 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
       subtitles: cfg.subtitles,
       motion: cfg.motion,
       concurrency: cfg.concurrency,
-      ...Object.fromEntries(VIRAL_KEYS.map((k) => [k, !!cfg[k] && (k !== 'viral_subs' || cfg.subtitles)])),
+      ...Object.fromEntries(VIRAL_KEYS.map((k) => [k, isOn(k)])),
       music_dir: cfg.audio_mix ? cfg.music_dir ?? null : null,
       sfx_dir: cfg.audio_mix ? cfg.sfx_dir ?? null : null,
     })
 
   return (
-    <div className="flex-1 min-h-0 p-3 grid gap-3 grid-cols-[340px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_200px]">
+    <div className="flex-1 min-h-0 p-3 grid gap-3 grid-cols-[320px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_180px]">
       {/* Cấu hình */}
       <section className="panel flex flex-col min-h-0 row-span-2">
         <div className="panel-header">
-          <span className="flex items-center gap-2">
-            <Clapperboard className="size-3.5" /> Cấu hình hậu kỳ
-          </span>
-          <span className="normal-case tracking-normal font-medium text-zinc-500">FFmpeg</span>
+          <span className="panel-title">Thiết lập ghép video</span>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
-          <ProjectPicker
-            value={projectId}
-            onChange={setProjectId}
-            projects={projectsApi.projects}
-            onRefresh={projectsApi.refresh}
-            loading={projectsApi.loading}
-            disabled={task.running}
-          />
-          {projectsApi.error && <p className="-mt-2 text-[11px] text-red-400">{projectsApi.error}</p>}
+          {picker}
 
           {detail && (
-            <div className="rounded-md border border-zinc-800 bg-zinc-950/50">
-              <div className="px-2.5 py-1.5 border-b border-zinc-800 text-[11px] text-zinc-500 flex justify-between">
-                <span>Tài nguyên theo cảnh</span>
-                <span>
-                  <span className="text-zinc-300">{withAudio.length}</span> cảnh sẽ được ghép
-                </span>
+            <div>
+              <div className="field-label">
+                Danh sách cảnh ({withAudio.length}/{scenes.length} cảnh sẽ được ghép)
               </div>
-              <div className="max-h-48 overflow-y-auto divide-y divide-zinc-800/70">
-                {scenes.length === 0 && <p className="p-2.5 text-[11px] text-zinc-600">Project trống.</p>}
-                {scenes.map((s) => (
-                  <div key={s.index} className="flex items-center gap-2 px-2.5 py-1.5 text-xs">
-                    <span className="font-mono w-8 text-zinc-400">#{s.index}</span>
-                    <div className="w-14 aspect-video rounded bg-zinc-900 overflow-hidden grid place-items-center shrink-0">
-                      {s.media_type === 'image' ? (
-                        <img src={s.media_url} alt="" className="size-full object-cover" />
-                      ) : s.media_type === 'video' ? (
-                        <Film className="size-3.5 text-sky-400" />
-                      ) : (
-                        <ImageIcon className="size-3.5 text-zinc-700" />
-                      )}
-                    </div>
-                    <span className={`flex items-center gap-1 ${s.media_url ? 'text-emerald-400' : 'text-amber-400'}`}>
-                      {s.media_url ? <CheckCircle2 className="size-3" /> : <AlertTriangle className="size-3" />}
-                      {s.media_type === 'video' ? 'clip' : 'ảnh'}
-                    </span>
-                    <span className={`flex items-center gap-1 ${s.audio_url ? 'text-emerald-400' : 'text-zinc-600'}`}>
-                      <Music className="size-3" /> {s.audio_url ? 'audio' : 'thiếu'}
-                    </span>
-                  </div>
-                ))}
+              <div className="max-h-52 overflow-y-auto border border-neutral-300 rounded">
+                {scenes.length === 0 ? (
+                  <p className="p-2.5 text-neutral-600">Dự án chưa có cảnh nào.</p>
+                ) : (
+                  <table className="table !text-xs">
+                    <thead className="sticky top-0">
+                      <tr>
+                        <th className="!px-2 !py-1">Cảnh</th>
+                        <th className="!px-2 !py-1">Hình</th>
+                        <th className="!px-2 !py-1">Loại</th>
+                        <th className="!px-2 !py-1">Giọng đọc</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {scenes.map((s) => (
+                        <tr key={s.index}>
+                          <td className="!px-2 !py-1">{s.index}</td>
+                          <td className="!px-2 !py-1">
+                            <div className="w-12 aspect-video bg-neutral-100 overflow-hidden">
+                              {s.media_type === 'image' && s.media_url && (
+                                <img src={s.media_url} alt="" className="size-full object-cover" />
+                              )}
+                            </div>
+                          </td>
+                          <td className={`!px-2 !py-1 ${s.media_url ? '' : 'font-semibold'}`}>
+                            {s.media_url ? (s.media_type === 'video' ? 'Video' : 'Ảnh') : 'Thiếu'}
+                          </td>
+                          <td className={`!px-2 !py-1 ${s.audio_url ? '' : 'font-semibold'}`}>
+                            {s.audio_url ? 'Có' : 'Thiếu'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
               {(missingMedia > 0 || withAudio.length === 0) && (
-                <p className="px-2.5 py-1.5 border-t border-zinc-800 text-[11px] text-amber-400">
+                <p className="mt-1 text-xs font-medium text-neutral-900">
                   {withAudio.length === 0
-                    ? 'Chưa có audio — hãy tạo Voice cho project này trước.'
-                    : `${missingMedia} cảnh thiếu ảnh/clip sẽ dùng ảnh giữ chỗ.`}
+                    ? 'Dự án chưa có giọng đọc. Hãy tạo giọng đọc trước.'
+                    : `${missingMedia} cảnh thiếu ảnh/video sẽ dùng ảnh thay thế.`}
                 </p>
               )}
             </div>
           )}
 
-          <div>
-            <label className="field-label">Khung hình đầu ra</label>
-            <Segmented
-              value={cfg.aspect}
-              onChange={set('aspect')}
-              disabled={task.running}
-              options={[
-                { value: 'auto', label: 'Tự động', icon: Wand2 },
-                { value: '16:9', label: '16:9', icon: RectangleHorizontal },
-                { value: '9:16', label: '9:16', icon: RectangleVertical },
-              ]}
-            />
-          </div>
+          <RadioGroup
+            legend="Khung hình"
+            value={cfg.aspect}
+            onChange={set('aspect')}
+            disabled={task.running}
+            options={[
+              { value: 'auto', label: 'Tự động' },
+              { value: '16:9', label: '16:9' },
+              { value: '9:16', label: '9:16' },
+            ]}
+          />
 
-          <div className="space-y-3">
-            <Toggle
+          <div className="space-y-2">
+            <Checkbox
               checked={cfg.subtitles}
               onChange={set('subtitles')}
               disabled={task.running}
-              icon={Captions}
               label="Chèn phụ đề"
-              hint="Đốt phụ đề .srt (từ bước Voice) vào video"
+              hint="Phụ đề được ghi thẳng vào hình"
             />
-            <Toggle
+            <Checkbox
               checked={cfg.motion}
               onChange={set('motion')}
               disabled={task.running}
-              icon={Move}
-              label="Hiệu ứng zoom / pan (Ken Burns)"
-              hint="Ảnh tĩnh tự zoom vào, zoom ra, lia trái/phải luân phiên"
+              label="Chuyển động ảnh tĩnh"
+              hint="Phóng to, thu nhỏ hoặc lia ngang"
             />
           </div>
 
-          <div className="rounded-lg border border-violet-500/30 bg-violet-500/5">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-violet-500/20">
-              <span className="flex items-center gap-1.5 text-sm font-semibold text-violet-300 whitespace-nowrap">
-                <Flame className="size-3.5" /> Viral Shorts
-                <span className="text-[11px] font-normal text-zinc-500">
-                  {viralOn}/{VIRAL_KEYS.length} bật
-                </span>
+          <div className="space-y-2 border-t border-neutral-300 pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-neutral-700">
+                Hiệu ứng thêm ({viralOn}/{VIRAL_KEYS.length})
               </span>
-              <div className="flex gap-1.5 whitespace-nowrap">
-                {viralOn > 0 && (
-                  <button
-                    type="button"
-                    onClick={clearViral}
-                    disabled={task.running}
-                    className="px-2 h-6 rounded text-[11px] text-zinc-400 hover:text-zinc-200 bg-zinc-800 disabled:opacity-40"
-                  >
-                    Tắt hết
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={applyPreset}
-                  disabled={task.running || isPreset}
-                  title="Bật sẵn tất cả hiệu ứng + khung dọc 9:16"
-                  className="px-2 h-6 rounded text-[11px] font-semibold text-white bg-violet-600 hover:bg-violet-500 disabled:opacity-50"
-                >
-                  {isPreset ? '✓ Đã bật preset' : 'Bật preset'}
+              <span className="flex gap-3">
+                <button type="button" onClick={clearViral} disabled={viralOn === 0} className="link">
+                  Tắt hết
                 </button>
-              </div>
+                <button type="button" onClick={applyPreset} disabled={viralOn === VIRAL_KEYS.length} className="link">
+                  Bật tất cả
+                </button>
+              </span>
             </div>
-            <div className="p-3 space-y-3">
-              {VIRAL.map((v) => (
-                <Toggle
-                  key={v.key}
-                  checked={!!cfg[v.key] && (!v.needsSubs || cfg.subtitles)}
-                  onChange={set(v.key)}
-                  disabled={task.running || (v.needsSubs && !cfg.subtitles)}
-                  icon={v.icon}
-                  label={v.label}
-                  hint={v.needsSubs && !cfg.subtitles ? 'Cần bật "Chèn phụ đề" ở trên' : v.hint}
+            <p className="hint">Dùng cho video ngắn. "Bật tất cả" sẽ chuyển sang khung dọc 9:16 và bật phụ đề.</p>
+            {VIRAL.map((v) => (
+              <Checkbox
+                key={v.key}
+                checked={isOn(v.key)}
+                onChange={set(v.key)}
+                disabled={task.running || (v.needsSubs && !cfg.subtitles)}
+                label={v.label}
+                hint={v.needsSubs && !cfg.subtitles ? 'Cần bật "Chèn phụ đề" trước' : v.hint}
+              />
+            ))}
+            {cfg.audio_mix && (
+              <div className="space-y-2 pt-1">
+                <AssetSelect
+                  label="Thư mục nhạc nền"
+                  value={cfg.music_dir}
+                  onChange={set('music_dir')}
+                  options={assets.music}
+                  emptyLabel="Không dùng nhạc"
+                  disabled={task.running}
                 />
-              ))}
-              {cfg.audio_mix && (
-                <div className="grid grid-cols-1 gap-2 pt-1">
-                  <AssetSelect
-                    label="Thư mục nhạc nền"
-                    value={cfg.music_dir}
-                    onChange={set('music_dir')}
-                    options={assets.music}
-                    emptyLabel="Không dùng nhạc"
-                    disabled={task.running}
-                  />
-                  <AssetSelect
-                    label="Thư mục SFX"
-                    value={cfg.sfx_dir}
-                    onChange={set('sfx_dir')}
-                    options={assets.sfx}
-                    emptyLabel="SFX tổng hợp sẵn"
-                    disabled={task.running}
-                  />
-                  {assets.music.length === 0 && (
-                    <p className="text-[11px] text-amber-400/90">
-                      Chưa có nhạc: chép file .mp3 vào <span className="font-mono">backend/assets/music/&lt;tên thư mục&gt;/</span>
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
+                <AssetSelect
+                  label="Thư mục âm thanh hiệu ứng"
+                  value={cfg.sfx_dir}
+                  onChange={set('sfx_dir')}
+                  options={assets.sfx}
+                  emptyLabel="Âm thanh có sẵn"
+                  disabled={task.running}
+                />
+                {assets.music.length === 0 && (
+                  <p className="hint">
+                    Chưa có nhạc. Chép file .mp3 vào <code>backend/assets/music/&lt;tên thư mục&gt;/</code>
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
-          <div>
-            <label className="field-label flex justify-between">
-              <span className="flex items-center gap-1.5">
-                <Layers className="size-3.5" /> Số cảnh render song song
-              </span>
-              <span className="text-violet-400 font-semibold">{cfg.concurrency}</span>
-            </label>
-            <input
-              type="range"
-              min={1}
-              max={4}
-              value={cfg.concurrency}
-              onChange={(e) => set('concurrency')(Number(e.target.value))}
-              disabled={task.running}
-              className="w-full accent-violet-500"
-            />
-          </div>
+          <RangeField
+            label="Số cảnh xử lý cùng lúc"
+            min={1}
+            max={4}
+            value={cfg.concurrency}
+            onChange={set('concurrency')}
+            disabled={task.running}
+          />
         </div>
-        <div className="p-3 border-t border-zinc-800 grid grid-cols-[1fr_auto] gap-2 shrink-0">
+        <div className="p-3 border-t border-neutral-300 flex gap-2 shrink-0">
           <button
             onClick={run}
             disabled={task.running || !projectId || withAudio.length === 0}
-            className="flex items-center justify-center gap-2 h-10 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold transition disabled:opacity-40 disabled:hover:bg-violet-600"
+            className="btn btn-primary flex-1"
           >
-            <Play className="size-4 fill-current" /> Ghép Video
+            Ghép video
           </button>
-          <button
-            onClick={task.stop}
-            disabled={!task.running}
-            className="flex items-center justify-center gap-2 h-10 px-4 rounded-md bg-zinc-800 hover:bg-red-600/80 text-zinc-200 text-sm font-semibold transition disabled:opacity-40 disabled:hover:bg-zinc-800"
-          >
-            <Square className="size-3.5 fill-current" /> Dừng
+          <button onClick={task.stop} disabled={!task.running} className="btn">
+            Dừng
           </button>
         </div>
       </section>
@@ -368,53 +314,45 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
       {/* Video player + tiến độ */}
       <section className="panel flex flex-col min-h-0">
         <div className="panel-header">
-          <span className="flex items-center gap-2">
-            <Film className="size-3.5" /> Video thành phẩm
-          </span>
+          <span className="panel-title">Video kết quả</span>
           {task.scenes.length > 0 && (
-            <div className="flex items-center gap-3 normal-case tracking-normal font-medium">
-              <span className="text-emerald-400">
+            <div className="flex items-center gap-3 text-neutral-600 tabular-nums">
+              <span>
                 Cảnh {segDone}/{task.scenes.length}
               </span>
-              <div className="w-28 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
-                <div className="h-full bg-violet-500 transition-all" style={{ width: `${pct}%` }} />
+              <div className="progress w-28">
+                <div style={{ width: `${pct}%` }} />
               </div>
-              <span className="text-zinc-300 w-8 text-right">{pct}%</span>
+              <span className="w-9 text-right">{pct}%</span>
             </div>
           )}
         </div>
         <div className="flex-1 min-h-0 flex flex-col gap-3 p-3">
-          <div className="flex-1 min-h-0 rounded-lg bg-black grid place-items-center overflow-hidden">
+          <div
+            className={`relative flex-1 min-h-0 border border-neutral-300 grid place-items-center overflow-hidden ${
+              videoUrl ? 'bg-black' : 'bg-neutral-100'
+            }`}
+          >
             {videoUrl ? (
-              <video key={videoUrl} src={videoUrl} controls className="max-w-full max-h-full" />
-            ) : task.running ? (
-              <div className="text-center text-sky-400">
-                <RefreshCw className="size-8 mx-auto mb-2 animate-spin" />
-                <p className="text-sm">Đang ghép video... {pct}%</p>
-              </div>
+              <video key={videoUrl} src={videoUrl} poster={poster} controls className="absolute inset-0 size-full object-contain" />
+            ) : task.ownRunning ? (
+              <p>Đang ghép video... {pct}%</p>
             ) : (
-              <div className="text-center text-zinc-600">
-                <Clapperboard className="size-10 mx-auto mb-3 text-zinc-700" />
-                <p className="text-sm">Chưa có video</p>
-                <p className="text-xs mt-1">Chọn project đã có Ảnh + Voice rồi nhấn "Ghép Video".</p>
-              </div>
+              <p className="text-neutral-600">Chưa có video</p>
             )}
           </div>
 
           {task.scenes.length > 0 && (
-            <div className="flex gap-1.5 overflow-x-auto pb-1 shrink-0">
+            <div className="flex gap-2 overflow-x-auto pb-1 shrink-0">
               {task.scenes.map((s) => (
-                <div key={s.index} className="shrink-0 w-28 rounded-md border border-zinc-800 bg-zinc-950/50 p-1.5">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-mono text-[11px] text-zinc-400">#{s.index}</span>
-                    {s.duration != null && <span className="text-[10px] text-zinc-500">{s.duration.toFixed(1)}s</span>}
+                <div key={s.index} className="shrink-0 w-28 rounded border border-neutral-300 p-1.5 text-xs">
+                  <div className="flex justify-between mb-1">
+                    <span>Cảnh {s.index}</span>
+                    {s.duration != null && <span className="text-neutral-600">{s.duration.toFixed(1)}s</span>}
                   </div>
                   <StatusBadge status={s.status} />
-                  <div className="mt-1.5 h-1 rounded-full bg-zinc-800 overflow-hidden">
-                    <div
-                      className={`h-full transition-all ${s.status === STATUS.error ? 'bg-red-500' : 'bg-sky-500'}`}
-                      style={{ width: `${s.status === STATUS.done ? 100 : s.progress || 0}%` }}
-                    />
+                  <div className="progress mt-1.5">
+                    <div style={{ width: `${s.status === STATUS.done ? 100 : s.progress || 0}%` }} />
                   </div>
                 </div>
               ))}
@@ -422,41 +360,29 @@ export default function RenderPanel({ projectId, setProjectId, projectsApi, acti
           )}
 
           {videoUrl && (
-            <div className="flex items-center justify-between gap-3 shrink-0">
-              <div className="text-xs text-zinc-500 flex gap-3">
-                {task.result ? (
-                  <>
-                    <span>{fmt(task.result.duration)}</span>
-                    <span>
-                      {task.result.width}×{task.result.height}
-                    </span>
-                    <span>{task.result.size_mb} MB</span>
-                    <span>{task.result.scenes} cảnh</span>
-                    {task.result.tempo > 1 && <span>giọng {task.result.tempo}x</span>}
-                    {task.result.effects?.length > 0 && (
-                      <span className="text-violet-400">Viral: {task.result.effects.length} hiệu ứng</span>
-                    )}
-                  </>
-                ) : (
-                  <span>final_video.mp4 (lần ghép trước)</span>
-                )}
+            <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="text-neutral-600">
+                {task.result
+                  ? [
+                      `Thời lượng ${fmt(task.result.duration)}`,
+                      `${task.result.width}×${task.result.height}`,
+                      `${task.result.size_mb} MB`,
+                      `${task.result.scenes} cảnh`,
+                      task.result.tempo > 1 && `giọng nhanh ${task.result.tempo} lần`,
+                      task.result.effects?.length > 0 && `${task.result.effects.length} hiệu ứng`,
+                    ]
+                      .filter(Boolean)
+                      .join(', ')
+                  : 'Video của lần ghép trước'}
               </div>
               <div className="flex gap-2">
                 {srtUrl && (
-                  <a
-                    href={srtUrl}
-                    download={downloadName(detail?.title, projectId, 'srt')}
-                    className="flex items-center gap-1.5 px-3 h-9 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm"
-                  >
-                    <Captions className="size-4" /> Phụ đề (.srt)
+                  <a href={srtUrl} download={downloadName(detail?.title, projectId, 'srt')} className="btn">
+                    Tải phụ đề (.srt)
                   </a>
                 )}
-                <a
-                  href={videoUrl}
-                  download={downloadName(detail?.title, projectId, 'mp4')}
-                  className="flex items-center gap-2 px-4 h-9 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
-                >
-                  <Download className="size-4" /> Tải Video (.mp4)
+                <a href={videoUrl} download={downloadName(detail?.title, projectId, 'mp4')} className="btn btn-primary">
+                  Tải video (.mp4)
                 </a>
               </div>
             </div>

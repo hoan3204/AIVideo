@@ -1,4 +1,4 @@
-"""Các hàm tạo media cho từng phân cảnh: mock (Pillow) và real (Cloudflare / Hugging Face / Pollinations / Imagen / Fal.ai / Replicate).
+"""Các hàm tạo media cho từng phân cảnh: mock (Pillow) và real (Cloudflare / Hugging Face / HF Space / Pollinations / Imagen / Fal.ai / Replicate).
 
 Mỗi hàm nhận `out_dir` (thư mục lưu file) và trả về tên file đã lưu trong thư mục đó.
 """
@@ -194,11 +194,41 @@ def _crop_to_aspect(img: Image.Image, aspect: str) -> Image.Image:
     return img.crop((0, top, w, top + nh))
 
 
+_SEMAPHORES: dict[tuple, asyncio.Semaphore] = {}
+
+
+def _limiter(name: str, size: int) -> asyncio.Semaphore:
+    """Semaphore dùng chung toàn server (theo event loop) để giới hạn số request cùng lúc tới 1 nhà cung cấp."""
+    key = (name, id(asyncio.get_running_loop()))
+    sem = _SEMAPHORES.get(key)
+    if sem is None:
+        sem = _SEMAPHORES[key] = asyncio.Semaphore(size)
+    return sem
+
+
+# Mã lỗi Cloudflare: 4006 = hết neuron miễn phí trong ngày; 3040 = hết capacity tạm thời; 3036/971 = rate limit
+_CF_DAILY_CODES = {4006}
+
+
+def cf_is_daily_quota(resp: httpx.Response) -> bool:
+    """429 do hết neuron trong ngày (chuyển engine) hay chỉ do gọi quá nhanh (chờ rồi thử lại)."""
+    text = resp.text.lower()
+    try:
+        codes = {e.get("code") for e in (resp.json().get("errors") or []) if isinstance(e, dict)}
+    except (ValueError, AttributeError):
+        codes = set()
+    if codes & _CF_DAILY_CODES:
+        return True
+    return "neuron" in text or "daily free allocation" in text or "daily limit" in text
+
+
 async def cloudflare_image(out_dir: Path, index: int, prompt: str, aspect: str, on_status=None,
                            seed: int | None = None) -> str:
     """Cloudflare Workers AI — @cf/black-forest-labs/flux-1-schnell (trả JSON chứa ảnh JPEG base64)."""
     import base64
     import io
+
+    from app.services import cf_usage
 
     url = (f"https://api.cloudflare.com/client/v4/accounts/{config.CF_ACCOUNT_ID}"
            f"/ai/run/{config.CF_IMAGE_MODEL}")
@@ -209,28 +239,50 @@ async def cloudflare_image(out_dir: Path, index: int, prompt: str, aspect: str, 
     }
     # Lưu ý: flux-1-schnell trên Cloudflare KHÔNG nhận tham số "seed" (schema chỉ có prompt, steps)
     # -> gửi kèm sẽ bị HTTP 400 "Additional or unevaluated properties '/seed'". Bỏ qua seed ở đây.
-    attempts = 4
+    attempts = 4           # lỗi máy chủ (5xx) / kết nối
+    rate_attempts = 8      # 429 "gọi quá nhanh": chờ rồi thử lại Cloudflare, KHÔNG chuyển engine
+    errors = rate_hits = 0
     async with httpx.AsyncClient(timeout=config.CF_TIMEOUT_SECONDS) as client:
-        for attempt in range(1, attempts + 1):
-            try:
-                resp = await client.post(url, json=payload, headers=headers)
-            except httpx.TransportError as e:
-                if attempt < attempts:
-                    await asyncio.sleep(2 * attempt)
-                    continue
-                raise ProviderError(f"Cloudflare: lỗi kết nối ({e.__class__.__name__})") from None
+        while True:
+            async with _limiter("cloudflare", config.CF_MAX_CONCURRENCY):
+                try:
+                    resp = await client.post(url, json=payload, headers=headers)
+                except httpx.TransportError as e:
+                    errors += 1
+                    if errors < attempts:
+                        resp = None
+                    else:
+                        raise ProviderError(f"Cloudflare: lỗi kết nối ({e.__class__.__name__})") from None
+            if resp is None:
+                await asyncio.sleep(2 * errors)
+                continue
             code = resp.status_code
             if code in (401, 403):
                 raise ProviderError(f"Cloudflare: CF_API_TOKEN / CF_ACCOUNT_ID không hợp lệ hoặc thiếu quyền "
                                     f"Workers AI (HTTP {code})")
-            if code == 429 and "neuron" in resp.text.lower():
-                raise QuotaError("Cloudflare Workers AI: đã dùng hết hạn mức neuron miễn phí trong ngày (HTTP 429)")
-            if code in (429, 500, 502, 503, 504) and attempt < attempts:
-                wait = min(_retry_after(resp, 3 * attempt), 60) + random.uniform(0, 2)
+            if code == 429 and cf_is_daily_quota(resp):
+                cf_usage.mark_exhausted()
+                raise QuotaError("Cloudflare Workers AI: đã dùng hết 10.000 neuron miễn phí trong ngày "
+                                 "(HTTP 429, reset lúc 7h sáng giờ VN)")
+            if code == 429:
+                rate_hits += 1
+                if rate_hits >= rate_attempts:
+                    raise ProviderError(f"Cloudflare: vẫn bị giới hạn tốc độ sau {rate_hits} lần chờ (HTTP 429): "
+                                        f"{resp.text[:120]}")
+                wait = min(_retry_after(resp, 4 * rate_hits), 45) + random.uniform(0.5, 2)
                 if on_status:
-                    on_status(f"Cloudflare bận (HTTP {code}), thử lại sau {wait:.0f}s ({attempt}/{attempts - 1})")
+                    on_status(f"Cloudflare báo gọi quá nhanh (HTTP 429, chưa hết neuron) → chờ {wait:.0f}s "
+                              f"rồi thử lại Cloudflare ({rate_hits}/{rate_attempts - 1})")
                 await asyncio.sleep(wait)
                 continue
+            if code in (500, 502, 503, 504):
+                errors += 1
+                if errors < attempts:
+                    wait = min(_retry_after(resp, 3 * errors), 60) + random.uniform(0, 2)
+                    if on_status:
+                        on_status(f"Cloudflare bận (HTTP {code}), thử lại sau {wait:.0f}s ({errors}/{attempts - 1})")
+                    await asyncio.sleep(wait)
+                    continue
             if code != 200:
                 raise ProviderError(f"Cloudflare HTTP {code}: {resp.text[:160]}")
             break
@@ -245,6 +297,124 @@ async def cloudflare_image(out_dir: Path, index: int, prompt: str, aspect: str, 
 
     def _save() -> str:
         img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
+        name = f"scene_{index:03d}.jpg"
+        _crop_to_aspect(img, aspect).save(out_dir / name, "JPEG", quality=92)
+        return name
+
+    name = await asyncio.to_thread(_save)
+    cf_usage.add_image()
+    return name
+
+
+# ------------------------------------------- Hugging Face Space (Gradio) ---
+
+
+class HFSpaceQuotaError(QuotaError):
+    """ZeroGPU của Space báo hết hạn mức GPU cho tài khoản / IP."""
+
+
+_hf_space_client = None
+_hf_space_blocked_until = 0.0  # time.monotonic(): đang hết ZeroGPU quota -> không gọi lại tới mốc này
+_hf_space_block_msg = ""
+
+
+def _hf_space_size(aspect: str) -> tuple[int, int]:
+    # Space FLUX.1-schnell nhận 256..2048, bước 32 -> 768x1344 (≈ 9:16) / 1344x768 (≈ 16:9)
+    return (768, 1344) if aspect == "9:16" else (1344, 768)
+
+
+def _parse_quota_wait(msg: str) -> int | None:
+    """Đọc thời gian chờ trong thông báo ZeroGPU, vd. 'Try again in 0:12:34' / 'retry in 754 seconds'."""
+    m = re.search(r"(\d+):(\d{2}):(\d{2})", msg)
+    if m:
+        h, mi, s = map(int, m.groups())
+        return h * 3600 + mi * 60 + s
+    m = re.search(r"(\d+)\s*(seconds|second|s)\b", msg)
+    return int(m.group(1)) if m and "again" in msg.lower() else None
+
+
+def hf_space_quota_message(msg: str) -> bool:
+    low = msg.lower()
+    return ("quota" in low and ("gpu" in low or "zerogpu" in low)) or "exceeded your gpu" in low
+
+
+def _hf_space_connect():
+    """Tạo (1 lần) Client tới Space — chậm vì phải tải cấu hình API của Space."""
+    global _hf_space_client
+    if _hf_space_client is None:
+        import inspect
+
+        from gradio_client import Client
+
+        kwargs = {"verbose": False}
+        params = inspect.signature(Client).parameters
+        if config.HF_TOKEN:
+            kwargs["token" if "token" in params else "hf_token"] = config.HF_TOKEN
+        _hf_space_client = Client(config.HF_SPACE_ID, **kwargs)
+    return _hf_space_client
+
+
+def _hf_space_predict(prompt: str, seed: int, w: int, h: int):
+    client = _hf_space_connect()
+    job = client.submit(prompt=prompt, seed=seed, randomize_seed=False, width=w, height=h,
+                        num_inference_steps=4, api_name=config.HF_SPACE_API)
+    return job.result(timeout=config.HF_SPACE_TIMEOUT_SECONDS)
+
+
+async def hf_space_image(out_dir: Path, index: int, prompt: str, aspect: str, on_status=None,
+                         seed: int | None = None) -> str:
+    """Hugging Face Space FLUX.1-schnell (ZeroGPU, miễn phí theo quota GPU của tài khoản HF_TOKEN)."""
+    global _hf_space_blocked_until, _hf_space_block_msg, _hf_space_client
+    import time
+
+    try:
+        import gradio_client  # noqa: F401
+    except ImportError:
+        raise ProviderError("Thiếu thư viện gradio_client (pip install gradio_client) để gọi Hugging Face Space") from None
+
+    if time.monotonic() < _hf_space_blocked_until:
+        left = int(_hf_space_blocked_until - time.monotonic())
+        raise HFSpaceQuotaError(f"{_hf_space_block_msg} — bỏ qua, chưa gọi lại Space (còn ~{left // 60} phút)")
+
+    w, h = _hf_space_size(aspect)
+    seed = seed or random.randint(1, 2**31 - 1)
+    attempts = 3
+    async with _limiter("hf-space", config.HF_SPACE_CONCURRENCY):
+        for attempt in range(1, attempts + 1):
+            if time.monotonic() < _hf_space_blocked_until:  # luồng khác vừa dính quota khi mình chờ
+                raise HFSpaceQuotaError(_hf_space_block_msg)
+            try:
+                result = await asyncio.to_thread(_hf_space_predict, prompt, seed, w, h)
+                break
+            except Exception as e:  # gradio_client ném AppError / ValueError / httpx lỗi tuỳ phiên bản
+                msg = str(e) or e.__class__.__name__
+                if hf_space_quota_message(msg):
+                    wait = _parse_quota_wait(msg) or config.HF_SPACE_QUOTA_COOLDOWN
+                    _hf_space_blocked_until = time.monotonic() + wait
+                    _hf_space_block_msg = ("Hugging Face Space: hết hạn mức GPU (ZeroGPU quota) của tài khoản HF — "
+                                           f"chờ ~{max(1, wait // 60)} phút hoặc nâng cấp PRO")
+                    raise HFSpaceQuotaError(f"{_hf_space_block_msg}. Chi tiết: {msg.splitlines()[0][:160]}") from None
+                low = msg.lower()
+                if "unauthorized" in low or ("invalid" in low and "token" in low):
+                    raise ProviderError(f"Hugging Face Space: HF_TOKEN không hợp lệ ({msg[:120]})") from None
+                if attempt < attempts:
+                    _hf_space_client = None  # kết nối hỏng / Space vừa khởi động lại -> tạo lại client
+                    wait = 5 * attempt + random.uniform(0, 2)
+                    if on_status:
+                        on_status(f"Hugging Face Space lỗi ({msg.splitlines()[0][:100]}), thử lại sau {wait:.0f}s "
+                                  f"({attempt}/{attempts - 1})")
+                    await asyncio.sleep(wait)
+                    continue
+                raise ProviderError(f"Hugging Face Space: {msg.splitlines()[0][:160]}") from None
+
+    path = result[0] if isinstance(result, (list, tuple)) else result
+    if isinstance(path, dict):  # một số phiên bản trả {"path": ..., "url": ...}
+        path = path.get("path") or path.get("url")
+    if not path or not Path(str(path)).is_file():
+        raise ProviderError(f"Hugging Face Space không trả về ảnh: {str(result)[:160]}")
+
+    def _save() -> str:
+        img = Image.open(str(path)).convert("RGB")
         name = f"scene_{index:03d}.jpg"
         _crop_to_aspect(img, aspect).save(out_dir / name, "JPEG", quality=92)
         return name

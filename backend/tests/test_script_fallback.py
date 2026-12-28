@@ -1,4 +1,4 @@
-"""Chuỗi dự phòng kịch bản: Gemini -> Groq -> Cloudflare Workers AI -> Mock. Không gọi mạng thật."""
+"""Chuỗi dự phòng kịch bản: Groq -> Gemini -> Cloudflare Workers AI -> Mock. Không gọi mạng thật."""
 import asyncio
 import json
 
@@ -96,35 +96,93 @@ def test_real_mode_raises_when_all_providers_fail(monkeypatch, real_keys):
         asyncio.run(script_ai.generate_script("chủ đề", 2, "vi", "science"))
 
 
-def _groq_reply(body):
-    return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": json.dumps(body)}}]})
+def _sse(events):
+    text = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+    return httpx.Response(200, text=text, headers={"content-type": "text/event-stream"})
 
 
-def test_overloaded_gemini_falls_back_to_groq_before_cloudflare(monkeypatch, real_keys):
+def _groq_text(text, finish="stop"):
+    """Trả lời dạng streaming, cắt nhỏ từng 7 ký tự như token thật."""
+    chunks = [{"choices": [{"delta": {"content": text[i:i + 7]}}]} for i in range(0, len(text), 7)]
+    return _sse([*chunks, {"choices": [{"delta": {}, "finish_reason": finish}]}])
+
+
+def _groq_reply(body, finish="stop"):
+    lines = [f"TITLE: {body['title']}", f"CHARACTER: {body['character_sheet']}"]
+    lines += [f"{s['scene_number']} | {s['narration']} | {s['action']} | {s['lighting']}" for s in body["scenes"]]
+    return _groq_text("\n".join(lines), finish)
+
+
+def test_groq_is_default_streams_and_caps_tokens(monkeypatch, real_keys):
     monkeypatch.setattr(config, "GROQ_API_KEY", "gsk-test")
-    _gemini_overloaded(monkeypatch)
+    monkeypatch.setattr(config, "GROQ_TEXT_MODEL", "qwen/qwen3.8-27b")
+    monkeypatch.setattr(config, "GROQ_MAX_TOKENS", 400)
+    monkeypatch.setattr(script_ai, "_gemini_script", lambda *a: pytest.fail("Groq chạy được thì không gọi Gemini"))
     seen = {}
 
     def handler(req):
-        assert "groq.com" in str(req.url), "Groq phải được gọi trước Cloudflare"
+        assert "groq.com" in str(req.url)
         seen["auth"] = req.headers["authorization"]
         seen["body"] = json.loads(req.content)
         return _groq_reply(_cf_body(3))
 
     _mock_cf(monkeypatch, handler)
+    assert script_ai.active_engine() == "groq"
     res = asyncio.run(script_ai.generate_script("chủ đề", 3, "vi", "mystery"))
-    assert res["source"] == "groq" and res["model"] == "llama-3.3-70b-versatile"
-    assert "Groq AI" in res["warning"] and "quá tải" in res["warning"]
+    assert res["source"] == "groq" and res["model"] == "qwen/qwen3.8-27b"
+    assert [s["narration"] for s in res["scenes"]] == ["Lời 1", "Lời 2", "Lời 3"]
+    assert res["character_sheet"] == SHEET and res["first_token_seconds"] is not None
+    body = seen["body"]
     assert seen["auth"] == "Bearer gsk-test"
-    assert seen["body"]["model"] == "llama-3.3-70b-versatile"
-    assert seen["body"]["response_format"] == {"type": "json_object"}
-    assert seen["body"]["messages"][0]["role"] == "system"
-    assert "Chào mừng các bạn" in seen["body"]["messages"][0]["content"]  # danh sách câu mở đầu bị cấm
+    assert body["stream"] is True and body["max_completion_tokens"] == 400
+    assert body["reasoning_effort"] == "none"
+    assert "about 150 words" in body["messages"][1]["content"]
+    assert "Chào mừng các bạn" in body["messages"][0]["content"]  # danh sách câu mở đầu bị cấm
+
+
+@pytest.mark.parametrize("failure", ["http", "network", "timeout", "mid_stream", "truncated"])
+def test_groq_error_falls_back_to_gemini(monkeypatch, real_keys, failure):
+    monkeypatch.setattr(config, "GROQ_API_KEY", "gsk-test")
+
+    async def ok(model):
+        return type("R", (), {"parsed": script_ai._Script.model_validate(_cf_body(3)), "text": ""})()
+
+    called = _fake_gemini(monkeypatch, ok)
+    if failure == "timeout":
+        monkeypatch.setattr(config, "GROQ_TIMEOUT_SECONDS", 0.05)
+
+        async def hang(*a):
+            await asyncio.sleep(5)
+        monkeypatch.setattr(script_ai, "_groq_stream", hang)
+
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        if failure == "network":
+            raise httpx.ConnectError("no network")
+        if failure == "mid_stream":
+            return _sse([{"error": {"message": "boom"}}])
+        if failure == "truncated":
+            return _groq_reply(_cf_body(2), finish="length")
+        return httpx.Response(500, text="boom")
+
+    _mock_cf(monkeypatch, handler)
+    res = asyncio.run(script_ai.generate_script("chủ đề", 3, "vi", "science"))
+    assert res["source"] == "gemini" and called == ["lite"]
+    assert len(calls) <= 1, "Groq lỗi thì sang Gemini ngay, không gọi lại"
+    assert "Groq AI thất bại" in res["warning"]
+
+
+@pytest.mark.parametrize("n, expected", [(1, (125, 175)), (5, (25, 35)), (10, (13, 17)), (30, (6, 10))])
+def test_narration_range_splits_150_words(n, expected):
+    assert script_ai.narration_range(n) == expected
 
 
 def test_groq_retired_model_uses_fallback(monkeypatch, real_keys):
     monkeypatch.setattr(config, "GEMINI_API_KEY", "")
     monkeypatch.setattr(config, "GROQ_API_KEY", "gsk-test")
+    monkeypatch.setattr(config, "GROQ_TEXT_MODEL", "llama-3.3-70b-versatile")
     monkeypatch.setattr(config, "GROQ_TEXT_FALLBACKS", ["openai/gpt-oss-120b"])
     models = []
 
@@ -206,13 +264,13 @@ def test_too_few_scenes_and_duplicate_actions_are_rejected():
 def test_invalid_json_is_retried_up_to_two_times(monkeypatch, real_keys):
     monkeypatch.setattr(config, "GEMINI_API_KEY", "")
     monkeypatch.setattr(config, "GROQ_API_KEY", "gsk-test")
-    replies = ["không phải JSON", json.dumps({"title": "T", "scenes": []})]
+    replies = ["sai định dạng", "TITLE: T"]
     calls = []
 
     def handler(req):
         calls.append(1)
         if replies:
-            return httpx.Response(200, json={"choices": [{"message": {"content": replies.pop(0)}}]})
+            return _groq_text(replies.pop(0))
         return _groq_reply(_cf_body(2))
 
     _mock_cf(monkeypatch, handler)
@@ -229,7 +287,7 @@ def test_gives_up_after_three_invalid_answers(monkeypatch, real_keys):
 
     def handler(req):
         calls.append(1)
-        return httpx.Response(200, json={"choices": [{"message": {"content": '{"title": "T"}'}}]})
+        return _groq_text("TITLE: T")
 
     _mock_cf(monkeypatch, handler)
     res = asyncio.run(script_ai.generate_script("chủ đề", 2, "vi", "science"))
@@ -238,9 +296,9 @@ def test_gives_up_after_three_invalid_answers(monkeypatch, real_keys):
 
 
 def test_off_length_narration_is_flagged():
-    body = _cf_body(1)
+    body = _cf_body(5)
     body["scenes"][0]["narration"] = "Quá ngắn."
-    out = script_ai._finalize(script_ai._Script.model_validate(body), 1, "groq", "Groq")
+    out = script_ai._finalize(script_ai._Script.model_validate(body), 5, "groq", "Groq")
     assert "ngoài khoảng 25-35 từ" in out["warning"]
 
 
@@ -271,3 +329,89 @@ def test_gemini_all_models_503_raises_overloaded(monkeypatch, real_keys):
     monkeypatch.setattr(genai, "Client", FakeClient)
     with pytest.raises(script_ai.GeminiOverloaded):
         asyncio.run(script_ai._gemini_script("x", 2, "vi", "science"))
+
+
+def _fake_gemini(monkeypatch, behave):
+    """Thay genai.Client; behave(model) -> coroutine. Trả về danh sách model đã được gọi."""
+    from google import genai
+
+    called = []
+
+    class Models:
+        async def generate_content(self, *, model, **kw):
+            called.append(model)
+            return await behave(model)
+
+    class FakeClient:
+        def __init__(self, **kw):
+            self.aio = type("Aio", (), {"models": Models()})()
+
+    monkeypatch.setattr(genai, "Client", FakeClient)
+    monkeypatch.setattr(config, "GEMINI_TEXT_MODEL", "lite")
+    monkeypatch.setattr(config, "GEMINI_TEXT_FALLBACKS", ["flash"])
+    return called
+
+
+def _api_error(code):
+    from google.genai import errors
+    return errors.APIError(code, {"error": {"code": code, "message": "x", "status": "UNAVAILABLE"}})
+
+
+def test_slow_gemini_times_out_and_skips_other_gemini_models(monkeypatch):
+    """Model chính quá giờ -> bỏ qua model Gemini dự phòng, raise GeminiOverloaded để sang Cloudflare."""
+    async def slow(model):
+        await asyncio.sleep(5)
+
+    called = _fake_gemini(monkeypatch, slow)
+    monkeypatch.setattr(config, "GEMINI_TIMEOUT_SECONDS", 0.05)
+    with pytest.raises(script_ai.GeminiOverloaded, match="quá 0.05s"):
+        asyncio.run(script_ai._gemini_script("chủ đề", 2, "vi", "science"))
+    assert called == ["lite"]
+
+
+@pytest.mark.parametrize("code", [503, 429])
+def test_gemini_overload_skips_fallback_model(monkeypatch, code):
+    async def busy(model):
+        raise _api_error(code)
+
+    called = _fake_gemini(monkeypatch, busy)
+    with pytest.raises(script_ai.GeminiOverloaded, match=f"HTTP {code}"):
+        asyncio.run(script_ai._gemini_script("chủ đề", 2, "vi", "science"))
+    assert called == ["lite"], "503/429 ở model chính thì không được gọi model Gemini dự phòng"
+
+
+def test_gemini_retired_model_still_tries_fallback(monkeypatch):
+    async def gone(model):
+        raise _api_error(404)
+
+    called = _fake_gemini(monkeypatch, gone)
+    with pytest.raises(script_ai.GeminiOverloaded):
+        asyncio.run(script_ai._gemini_script("chủ đề", 2, "vi", "science"))
+    assert called == ["lite", "flash"]
+
+
+def test_each_generation_logs_writer_time_and_skipped_models(monkeypatch, real_keys, caplog):
+    monkeypatch.setattr(config, "GROQ_API_KEY", "gsk-test")
+    monkeypatch.setattr(config, "GROQ_TEXT_MODEL", "llama-3.3-70b-versatile")
+    monkeypatch.setattr(config, "GROQ_TEXT_FALLBACKS", ["openai/gpt-oss-120b"])
+
+    async def unused(model):
+        pytest.fail("không được gọi Gemini")
+
+    _fake_gemini(monkeypatch, unused)
+
+    def handler(req):
+        if json.loads(req.content)["model"] == "llama-3.3-70b-versatile":
+            return httpx.Response(404, json={"error": {"code": "model_not_found"}})
+        return _groq_reply(_cf_body(2))
+
+    _mock_cf(monkeypatch, handler)
+    lines = []
+    monkeypatch.setattr(script_ai.log, "info", lambda msg, *a: lines.append(msg % a))
+    res = asyncio.run(script_ai.generate_script("chủ đề log", 2, "vi", "science"))
+    assert res["model"] == "openai/gpt-oss-120b"
+    assert len(lines) == 1
+    line = lines[0]
+    assert "viết bởi: groq/openai/gpt-oss-120b" in line
+    assert "llama-3.3-70b-versatile (đã bị Groq ngừng" in line and "token đầu" in line
+    assert line.split("s |")[0].replace(".", "").isdigit()  # bắt đầu bằng số giây

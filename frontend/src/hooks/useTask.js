@@ -7,6 +7,7 @@ import { api, wsUrl } from '../api'
  *   WS   /ws/jobs/{job_id} -> sự kiện log / scene / result / job (giống tab Tạo Ảnh/Video)
  */
 
+const NO_SCENES = []
 const now = () => new Date().toISOString()
 
 export async function apiError(res) {
@@ -39,12 +40,14 @@ export function usePersistentState(key, initial) {
   return [value, setValue]
 }
 
-export function useTask() {
+/** projectId: dự án đang mở. Tiến độ/kết quả của tác vụ thuộc dự án khác sẽ không hiện ra. */
+export function useTask(projectId = null) {
   const [scenes, setScenes] = useState([])
   const [logs, setLogs] = useState([])
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState(null)
   const [status, setStatus] = useState(null)
+  const [owner, setOwner] = useState(null) // dự án của tác vụ đang/vừa chạy
   const wsRef = useRef(null)
   const jobIdRef = useRef(null)
 
@@ -66,6 +69,7 @@ export function useTask() {
       setScenes(initialScenes)
       setResult(null)
       setStatus('running')
+      setOwner(payload.project_id ?? null)
       setRunning(true)
       let data
       try {
@@ -83,6 +87,7 @@ export function useTask() {
         return null
       }
       jobIdRef.current = data.job_id
+      setOwner(data.project_id ?? payload.project_id ?? null)
       const ws = new WebSocket(wsUrl(`/ws/jobs/${data.job_id}`))
       wsRef.current = ws
       ws.onmessage = (e) => {
@@ -132,5 +137,19 @@ export function useTask() {
 
   useEffect(() => () => wsRef.current?.close(), [])
 
-  return { scenes, logs, running, result, status, start, stop, log, clearLogs, setScenes, reset }
+  const own = owner === (projectId ?? null)
+  return {
+    scenes: own ? scenes : NO_SCENES,
+    result: own ? result : null,
+    ownRunning: running && own,
+    logs,
+    running,
+    status,
+    start,
+    stop,
+    log,
+    clearLogs,
+    setScenes,
+    reset,
+  }
 }

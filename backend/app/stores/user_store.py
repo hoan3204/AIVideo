@@ -126,5 +126,5 @@ def count_admins(active_only: bool = True) -> int:
     with session_scope() as s:
         q = select(func.count()).select_from(User).where(User.role == "admin")
         if active_only:
-            q = q.where(User.is_active.is_(True))
+            q = q.where(User.is_active)  # SQL Server không hiểu "IS 1"
         return s.scalar(q) or 0

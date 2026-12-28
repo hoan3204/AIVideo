@@ -27,4 +27,5 @@ Thumbs.db
 # Khoá ký JWT sinh tự động
 backend/.jwt_secret
 .jwt_secret
+backend/.cf_usage.json
 .pytest_cache/

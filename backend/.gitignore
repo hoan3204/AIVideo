@@ -3,3 +3,5 @@
 media/
 __pycache__/
 autovideo.db*
+backups/
+logs/

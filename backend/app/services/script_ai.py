@@ -1,16 +1,21 @@
-"""Tạo kịch bản video ngắn (Shorts/TikTok) bằng chuỗi LLM: Gemini → Groq → Cloudflare Workers AI → Mock.
+"""Tạo kịch bản video ngắn (Shorts/TikTok) bằng chuỗi LLM: Groq → Gemini → Cloudflare Workers AI → Mock.
 
 Kết quả chuẩn:
     {
       "title": str,
       "source": "gemini" | "groq" | "cloudflare" | "mock",
       "model": str,               # (không có với mock)
+      "first_token_seconds": float,  # (chỉ có với groq)
       "warning": str | None,
       "scenes": [{"scene_number": int, "narration": str, "image_prompt": str}, ...]
     }
 """
+import asyncio
 import json
+import logging
 import re
+import time
+from contextvars import ContextVar
 
 from pydantic import BaseModel, Field
 
@@ -64,7 +69,16 @@ _ENDINGS = {
 _INSIGHT_ENDING = ("a sharp, quotable INSIGHT that hits a nerve and makes viewers want to argue or share their own "
                    "experience in the comments (a twist is also fine if the topic is horror / mystery / fiction)")
 
-NARRATION_MIN_WORDS, NARRATION_MAX_WORDS = 25, 35
+SCRIPT_TOTAL_WORDS = 150  # cả kịch bản ngắn khoảng 150 chữ, chia đều cho các cảnh
+MIN_SCENE_WORDS = 8  # nhiều cảnh (> 18) thì mỗi cảnh vẫn phải đủ một câu nói
+
+
+def narration_range(num_scenes: int) -> tuple[int, int]:
+    """Khoảng số chữ lời thoại mỗi cảnh (VD: 5 cảnh -> 25-35)."""
+    target = max(MIN_SCENE_WORDS, round(SCRIPT_TOTAL_WORDS / num_scenes))
+    spread = max(2, round(target / 6))
+    return target - spread, target + spread
+
 
 # Khung cố định của mọi image_prompt (ghép phía server -> luôn đúng cấu trúc, kể cả khi LLM viết lệch)
 IMAGE_PROMPT_PREFIX = "Cinematic vertical 9:16 photo, "
@@ -73,7 +87,7 @@ IMAGE_PROMPT_SUFFIX = (", film grain, shallow depth of field, 8k, hyper-realisti
 _HOOK_VISUAL = "surreal, extreme high-contrast"
 _HOPE_GRADE = "color grade shifting from cold blue to warm golden light, hopeful glow"
 
-SYSTEM_PROMPT = f"""You are an elite short-form scriptwriter and cinematographer. Your faceless YouTube Shorts /
+SYSTEM_PROMPT = """You are an elite short-form scriptwriter and cinematographer. Your faceless YouTube Shorts /
 TikTok videos routinely reach millions of views because they stop the scroll in the first 3 seconds, hold attention
 to the final second and make people comment. You write for the EAR (voice-over) and direct every frame.
 
@@ -96,7 +110,7 @@ NARRATION ("narration")
    list of facts, never textbook or moralizing phrasing.
 3. Last scene = THE PAYOFF: an unexpected twist (horror / mystery / fiction) or a line that hits the heart and makes
    people comment. No "like and subscribe", no "thanks for watching", no recap.
-4. EVERY scene: {NARRATION_MIN_WORDS}-{NARRATION_MAX_WORDS} words (count them). SHORT sentences — mostly 4-10 words,
+4. EVERY scene respects the words-per-scene range given in the request (count them). SHORT sentences — mostly 4-10 words,
    punchy rhythm. No scene directions, emojis, hashtags or markdown. Never invent fake statistics for real topics.
 
 VISUALS (English) — for each scene give two fields; the app assembles the final image prompt as
@@ -112,7 +126,7 @@ VISUALS (English) — for each scene give two fields; the app assembles the fina
 - Never ask for text, captions, logos or watermarks.
 
 Before answering, silently verify: character_sheet complete; no forbidden opener; every narration
-{NARRATION_MIN_WORDS}-{NARRATION_MAX_WORDS} words in short sentences; no two scenes share an action or location;
+within the requested word range, in short sentences; no two scenes share an action or location;
 scene 1 surreal and high-contrast; last scene cold-to-warm."""
 
 
@@ -122,7 +136,7 @@ def styles_public() -> list[dict]:
 
 class _Scene(BaseModel):
     scene_number: int
-    narration: str = Field(description=f"Voice-over, {NARRATION_MIN_WORDS}-{NARRATION_MAX_WORDS} words, short sentences")
+    narration: str = Field(description="Voice-over, short sentences, within the requested word range")
     action: str = Field(description="English: action + location + strong visual metaphor, unique to this scene")
     lighting: str = Field(description="English: lighting and colors matching the scene's emotion")
 
@@ -149,6 +163,7 @@ def _scene_map(num_scenes: int) -> str:
 def _build_prompt(topic: str, num_scenes: int, language: str, style: str) -> str:
     _, tone, visual = STYLES[style]
     lang = LANGUAGES[language]
+    low, high = narration_range(num_scenes)
     return f"""Write a viral short-video script about this topic / idea:
 \"\"\"{topic}\"\"\"
 
@@ -156,7 +171,8 @@ def _build_prompt(topic: str, num_scenes: int, language: str, style: str) -> str
 {_scene_map(num_scenes)}
 - Tone / genre: {tone}.
 - Ending type for the last scene: {_ENDINGS.get(style, _INSIGHT_ENDING)}.
-- "narration": written in {lang} ONLY, {NARRATION_MIN_WORDS}-{NARRATION_MAX_WORDS} words per scene, short sentences.
+- "narration": written in {lang} ONLY, {low}-{high} words per scene, short sentences. Keep the whole script
+  short: about {SCRIPT_TOTAL_WORDS} words of narration in total.
 - "character_sheet", "action", "lighting": English only. Visual mood reference for the lighting: {visual}.
 - "title": a curiosity-gap title in {lang}, under 70 characters, no emojis, no hashtags.
 """
@@ -180,11 +196,43 @@ def compose_image_prompt(character_sheet: str, action: str, lighting: str) -> st
 
 
 class GeminiOverloaded(RuntimeError):
-    """Mọi model Gemini đều quá tải / tạm không khả dụng (503, 429, 500...)."""
+    """Gemini quá tải / quá giờ / tạm không khả dụng (503, 429, 500...) -> chuyển sang Cloudflare."""
 
 
-# Mã lỗi coi là "quá tải / tạm thời": cho phép thử model kế tiếp rồi chuyển sang Cloudflare
-_GEMINI_TRANSIENT = (404, 429, 500, 502, 503, 504)
+# 404 = model bị gỡ / sai tên (lỗi tức thì, ~0.1s) -> thử model Gemini kế tiếp.
+_GEMINI_GONE = 404
+# Quá tải / hết quota / lỗi máy chủ -> bỏ qua MỌI model Gemini còn lại, chuyển ngay sang Cloudflare.
+# (Các model Gemini dùng chung hạ tầng: model chính đã 503 thì model dự phòng thường cũng 503, chỉ làm chờ thêm.)
+_GEMINI_TRANSIENT = (429, 500, 502, 503, 504)
+
+
+# ------------------------------------------------------------------ Log ---
+# Mỗi lần tạo kịch bản ghi 1 dòng: model nào viết, mất bao giây, model nào bị bỏ qua và vì sao.
+log = logging.getLogger("autovideo.script")
+if not log.handlers:
+    log.setLevel(logging.INFO)
+    log.propagate = False
+    _console = logging.StreamHandler()
+    _console.setFormatter(logging.Formatter("[script] %(message)s"))
+    log.addHandler(_console)
+    if config.SCRIPT_LOG_FILE:
+        try:
+            _path = config.BASE_DIR / config.SCRIPT_LOG_FILE  # đường dẫn tương đối tính từ backend/
+            _path.parent.mkdir(parents=True, exist_ok=True)
+            _file = logging.FileHandler(_path, encoding="utf-8")
+            _file.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S"))
+            log.addHandler(_file)
+        except OSError as e:  # thư mục chỉ đọc... -> vẫn còn log ra console
+            print(f"[script] không ghi được {config.SCRIPT_LOG_FILE}: {e!r}")
+
+# Danh sách model bị bỏ qua trong lần tạo hiện tại: [(model, lý do, số giây đã chờ)]
+_skipped: ContextVar[list | None] = ContextVar("script_skipped", default=None)
+
+
+def _skip(model: str, reason: str, started: float) -> None:
+    trace = _skipped.get()
+    if trace is not None:
+        trace.append((model, reason, time.monotonic() - started))
 
 
 def _norm_text(t: str) -> str:
@@ -218,9 +266,10 @@ def _finalize(parsed: _Script, num_scenes: int, source: str, label: str) -> dict
             lighting = f"{lighting}, {_HOPE_GRADE}"  # cảnh cuối: lạnh -> ấm, cảm giác hy vọng
         scenes.append({"scene_number": k, "narration": " ".join(sc.narration.split()),
                        "image_prompt": compose_image_prompt(sheet, action, lighting)})
+    low, high = narration_range(num_scenes)
     off = [str(sc["scene_number"]) for sc in scenes
-           if not NARRATION_MIN_WORDS - 3 <= len(sc["narration"].split()) <= NARRATION_MAX_WORDS + 5]
-    warning = (f"Lời thoại cảnh {', '.join(off)} ngoài khoảng {NARRATION_MIN_WORDS}-{NARRATION_MAX_WORDS} từ"
+           if not low - 3 <= len(sc["narration"].split()) <= high + 5]
+    warning = (f"Lời thoại cảnh {', '.join(off)} ngoài khoảng {low}-{high} từ"
                if off else None)
     return {"title": title, "character_sheet": sheet, "scenes": scenes, "source": source, "warning": warning}
 
@@ -234,12 +283,15 @@ async def _gemini_script(topic: str, num_scenes: int, language: str, style: str)
     from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=config.GEMINI_API_KEY)
+    # attempts=1: SDK không tự gọi lại khi 503/429 (kể cả lỗi kết nối) -> chuyển nhà cung cấp ngay
+    client = genai.Client(api_key=config.GEMINI_API_KEY,
+                          http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)))
     models = list(dict.fromkeys([config.GEMINI_TEXT_MODEL, *config.GEMINI_TEXT_FALLBACKS]))
     errors = []
     for model in models:
+        started = time.monotonic()
         try:
-            res = await client.aio.models.generate_content(
+            res = await asyncio.wait_for(client.aio.models.generate_content(
                 model=model,
                 contents=_build_prompt(topic, num_scenes, language, style),
                 config=types.GenerateContentConfig(
@@ -248,13 +300,23 @@ async def _gemini_script(topic: str, num_scenes: int, language: str, style: str)
                     response_schema=_Script,
                     temperature=0.9,
                 ),
-            )
+            ), config.GEMINI_TIMEOUT_SECONDS)
             break
-        except Exception as e:  # 404 model ngừng / 503 quá tải / 429 hết quota -> thử model kế tiếp
+        except asyncio.TimeoutError:  # phản hồi quá chậm -> coi như quá tải, bỏ qua các model Gemini còn lại
+            reason = f"quá {config.GEMINI_TIMEOUT_SECONDS}s"
+            errors.append(f"{model}: {reason}")
+            _skip(model, reason, started)
+            raise GeminiOverloaded("Gemini quá tải (" + "; ".join(errors) + ")") from None
+        except Exception as e:
             code = getattr(e, "code", None)
-            errors.append(f"{model}: {code or e.__class__.__name__}")
-            if code not in _GEMINI_TRANSIENT:
-                raise
+            reason = f"HTTP {code}" if code else e.__class__.__name__
+            errors.append(f"{model}: {reason}")
+            _skip(model, reason, started)
+            if code == _GEMINI_GONE:  # model bị gỡ / sai tên -> thử model Gemini kế tiếp
+                continue
+            if code in _GEMINI_TRANSIENT:  # 503 / 429 / 5xx -> không thử model Gemini khác, sang Cloudflare luôn
+                raise GeminiOverloaded("Gemini quá tải (" + "; ".join(errors) + ")") from None
+            raise
     else:
         raise GeminiOverloaded("Không model Gemini nào khả dụng (" + "; ".join(errors) + ")")
     parsed = res.parsed if isinstance(res.parsed, _Script) else _Script.model_validate(_extract_json(res.text or "", "Gemini"))
@@ -293,36 +355,113 @@ def _groq_model_gone(resp) -> bool:
     return resp.status_code == 404 or (resp.status_code == 400 and "decommission" in resp.text)
 
 
+# Định dạng theo dòng thay cho JSON: tên trường JSON lặp lại ở mỗi cảnh tốn quá nhiều token so với trần 400.
+GROQ_SYSTEM_PROMPT = """You write viral faceless YouTube Shorts / TikTok voice-over scripts.
+- Scene 1 is a shocking hook. FORBIDDEN: greetings, channel intros, "did you know", "have you ever wondered",
+  "Xin chào", "Chào mừng các bạn", "Hôm nay chúng ta", "Trong video này", "Bạn có biết", "Có bao giờ bạn tự hỏi".
+- Then ONE continuous story: each scene adds a new turn. Short spoken sentences, everyday words, no dry lists.
+- The last scene is a twist or a sharp insight. No recap, no "like and subscribe". Never invent statistics.
+- Every scene shows a DIFFERENT action and place, as a strong visual metaphor. Scene 1 is the most surreal image;
+  the last scene's light goes from cold to warm.
+Answer in EXACTLY this plain-text format (no markdown, no extra text, one line per scene):
+TITLE: <title>
+CHARACTER: <the fixed main character in ENGLISH: age, hair, outfit, one distinctive mark; 12-18 words>
+1 | <narration> | <ENGLISH: action and place> | <ENGLISH: light and colors>
+2 | ..."""
+
+
+def _groq_prompt(topic: str, num_scenes: int, language: str, style: str) -> str:
+    _, tone, _ = STYLES[style]
+    low, high = narration_range(num_scenes)
+    action = "6-10" if num_scenes <= 6 else "4-6"
+    sentences = max(1, round((low + high) / 20))  # nêu số câu: chỉ nêu số chữ thì model hay viết ngắn một nửa
+    return f"""Topic / idea: \"\"\"{topic}\"\"\"
+Tone: {tone}.
+Exactly {num_scenes} scenes. Title (under 70 characters) and narration in {LANGUAGES[language]} ONLY.
+The WHOLE script is short: about {SCRIPT_TOTAL_WORDS} words of narration in total, {low}-{high} words per scene.
+Action: {action} words. Light: 2-4 words. Be compact and always finish scene {num_scenes}.
+LENGTH IS CRITICAL: each narration has {sentences} full sentence(s) of 8-12 words, never fewer than {low} words.
+A shorter narration is a failure."""
+
+
+def _parse_lines(text: str) -> _Script:
+    """Đọc định dạng TITLE / CHARACTER / "n | lời thoại | hành động | ánh sáng"; dòng cụt thì bỏ qua."""
+    title = sheet = ""
+    scenes = []
+    for line in text.splitlines():
+        line = line.strip().strip("*").strip()
+        head, _, rest = line.partition(":")
+        if head.strip().upper() == "TITLE":
+            title = rest.strip()
+        elif head.strip().upper() == "CHARACTER":
+            sheet = rest.strip()
+        else:
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if len(cells) == 4 and cells[0].rstrip(".").isdigit():
+                scenes.append(_Scene(scene_number=int(cells[0].rstrip(".")), narration=cells[1],
+                                     action=cells[2], lighting=cells[3]))
+    return _Script(title=title, character_sheet=sheet, scenes=scenes)
+
+
+async def _groq_stream(client, payload: dict, headers: dict) -> tuple[object, str, str | None, float | None]:
+    """Gọi Groq ở chế độ streaming. Trả về (response, nội dung, finish_reason, giây tới token đầu tiên)."""
+    started = time.monotonic()
+    text, finish, first = [], None, None
+    async with client.stream("POST", GROQ_URL, json=payload, headers=headers) as resp:
+        if resp.status_code != 200:
+            await resp.aread()
+            return resp, "", None, None
+        async for line in resp.aiter_lines():
+            data = line.removeprefix("data:").strip()
+            if not line.startswith("data:") or data == "[DONE]":
+                continue
+            event = json.loads(data)
+            if event.get("error"):  # lỗi xảy ra giữa chừng, khi HTTP 200 đã gửi đi rồi
+                raise RuntimeError(f"Groq lỗi khi đang stream: {str(event['error'])[:160]}")
+            for choice in event.get("choices") or []:
+                piece = (choice.get("delta") or {}).get("content")
+                if piece:
+                    if first is None:
+                        first = time.monotonic() - started
+                    text.append(piece)
+                finish = choice.get("finish_reason") or finish
+    return resp, "".join(text), finish, first
+
+
 async def _groq_script(topic: str, num_scenes: int, language: str, style: str) -> dict:
-    """Sinh kịch bản trên Groq (API tương thích OpenAI, JSON mode); mặc định Llama 3.3 70B."""
+    """Sinh kịch bản trên Groq (API tương thích OpenAI): streaming, tối đa GROQ_MAX_TOKENS token."""
     import httpx
 
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT + "\nAlways answer with a single valid JSON object only."},
-        {"role": "user", "content": _build_prompt(topic, num_scenes, language, style) + _JSON_SHAPE},
+        {"role": "system", "content": GROQ_SYSTEM_PROMPT},
+        {"role": "user", "content": _groq_prompt(topic, num_scenes, language, style)},
     ]
     headers = {"Authorization": f"Bearer {config.GROQ_API_KEY}"}
     models = list(dict.fromkeys([config.GROQ_TEXT_MODEL, *config.GROQ_TEXT_FALLBACKS]))
     gone = []
     async with httpx.AsyncClient(timeout=config.GROQ_TIMEOUT_SECONDS) as client:
         for model in models:
+            started = time.monotonic()
             payload = {
                 "model": model,
                 "messages": messages,
-                "response_format": {"type": "json_object"},
-                "temperature": 0.85,
-                "max_tokens": min(8000, 500 + 300 * num_scenes),
+                "temperature": 0.7,
+                "max_completion_tokens": config.GROQ_MAX_TOKENS,
+                "stream": True,
             }
-            if model.startswith("openai/gpt-oss"):  # model suy luận: chừa token cho phần reasoning
+            # Token suy luận cũng tính vào trần -> tắt (Qwen) hoặc để mức thấp nhất (gpt-oss)
+            if model.startswith("qwen/"):
+                payload["reasoning_effort"] = "none"
+            elif model.startswith("openai/gpt-oss"):
                 payload["reasoning_effort"] = "low"
-                payload["max_tokens"] += 2000
-            resp = await client.post(GROQ_URL, json=payload, headers=headers)
-            if resp.status_code == 400 and "json_validate_failed" in resp.text:
-                # Bộ kiểm JSON của Groq đôi khi từ chối nhầm -> thử lại 1 lần không ép JSON mode, tự tách JSON
-                payload.pop("response_format")
-                resp = await client.post(GROQ_URL, json=payload, headers=headers)
+            try:  # giới hạn TỔNG thời gian: timeout của httpx chỉ tính giữa hai lần nhận dữ liệu
+                resp, content, finish, first = await asyncio.wait_for(
+                    _groq_stream(client, payload, headers), config.GROQ_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                raise RuntimeError(f"Groq: quá {config.GROQ_TIMEOUT_SECONDS}s") from None
             if _groq_model_gone(resp):
                 gone.append(model)
+                _skip(model, f"đã bị Groq ngừng (HTTP {resp.status_code})", started)
                 continue
             break
         else:
@@ -333,9 +472,14 @@ async def _groq_script(topic: str, num_scenes: int, language: str, style: str) -
         raise RuntimeError("Groq: vượt giới hạn tốc độ / quota miễn phí (HTTP 429)")
     if resp.status_code != 200:
         raise RuntimeError(f"Groq HTTP {resp.status_code}: {resp.text[:160]}")
-    content = ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-    out = _finalize(_Script.model_validate(_extract_json(content, "Groq")), num_scenes, "groq", "Groq")
+    parsed = _parse_lines(content)
+    if finish == "length" and len(parsed.scenes) < num_scenes:
+        # RuntimeError (không phải lỗi định dạng): không gọi lại Groq cho tốn hạn mức token/phút, sang Gemini luôn
+        raise RuntimeError(f"Groq chạm trần {config.GROQ_MAX_TOKENS} token, mới xong "
+                           f"{len(parsed.scenes)}/{num_scenes} cảnh")
+    out = _finalize(parsed, num_scenes, "groq", "Groq")
     out["model"] = model
+    out["first_token_seconds"] = round(first, 2) if first is not None else None
     if gone:
         out["warning"] = _join_warning(f"Groq đã ngừng {', '.join(gone)} → dùng {model}", out["warning"])
     return out
@@ -514,10 +658,10 @@ def mock_script(topic: str, num_scenes: int, language: str, style: str) -> dict:
 def _providers() -> list[tuple[str, str, object]]:
     """Các nhà cung cấp LLM đã cấu hình, theo thứ tự ưu tiên: (source, nhãn, hàm sinh)."""
     out = []
-    if config.GEMINI_API_KEY:
-        out.append(("gemini", "Gemini", _gemini_script))
     if config.GROQ_API_KEY:
         out.append(("groq", "Groq AI", _groq_script))
+    if config.GEMINI_API_KEY:
+        out.append(("gemini", "Gemini", _gemini_script))
     if config.CF_ACCOUNT_ID and config.CF_API_TOKEN:
         out.append(("cloudflare", "Cloudflare Workers AI", _cloudflare_script))
     return out
@@ -533,8 +677,8 @@ def active_engine() -> str:
 
 def _missing_hint() -> str | None:
     missing = [name for name, ok in (
-        ("GEMINI_API_KEY", config.GEMINI_API_KEY),
         ("GROQ_API_KEY", config.GROQ_API_KEY),
+        ("GEMINI_API_KEY", config.GEMINI_API_KEY),
         ("CF_ACCOUNT_ID / CF_API_TOKEN", config.CF_ACCOUNT_ID and config.CF_API_TOKEN),
     ) if not ok]
     return f"chưa cấu hình {', '.join(missing)}" if missing else None
@@ -546,19 +690,42 @@ VALIDATION_RETRIES = 2  # JSON lỗi / thiếu trường -> gọi lại tối đ
 async def _with_retries(generate, label: str, topic: str, num_scenes: int, language: str, style: str) -> dict:
     errors = []
     for attempt in range(1, VALIDATION_RETRIES + 2):
+        started = time.monotonic()
         try:
             res = await generate(topic, num_scenes, language, style)
         except ValueError as e:  # gồm ScriptValidationError, lỗi parse JSON, lỗi schema của pydantic
             errors.append(str(e).splitlines()[0][:140])
+            _skip(f"{label} (lần {attempt})", f"kết quả không hợp lệ: {errors[-1]}", started)
             continue
         if errors:
             res["warning"] = _join_warning(
-                f"{label} trả về JSON không hợp lệ {len(errors)} lần, đã tự gọi lại ({errors[-1]})", res["warning"])
+                f"{label} trả về kết quả không hợp lệ {len(errors)} lần, đã tự gọi lại ({errors[-1]})", res["warning"])
         return res
-    raise ScriptValidationError(f"JSON không hợp lệ sau {len(errors)} lần gọi: {errors[-1]}")
+    raise ScriptValidationError(f"Kết quả không hợp lệ sau {len(errors)} lần gọi: {errors[-1]}")
 
 
 async def generate_script(topic: str, num_scenes: int, language: str, style: str) -> dict:
+    trace = []
+    token = _skipped.set(trace)
+    started = time.monotonic()
+    res = None
+    try:
+        res = await _generate_script(topic, num_scenes, language, style)
+        return res
+    finally:
+        _skipped.reset(token)
+        _log_run(topic, num_scenes, res, trace, time.monotonic() - started)
+
+
+def _log_run(topic: str, num_scenes: int, res: dict | None, trace: list, elapsed: float) -> None:
+    skipped = "; ".join(f"{m} ({why}, {t:.1f}s)" for m, why, t in trace) or "không"
+    writer = f"{res['source']}/{res.get('model', 'mock')}" if res else "THẤT BẠI"
+    if res and res.get("first_token_seconds") is not None:
+        writer += f" (token đầu {res['first_token_seconds']:.2f}s)"
+    log.info('%.2fs | viết bởi: %s | bỏ qua: %s | %d cảnh | "%s"', elapsed, writer, skipped, num_scenes, topic[:60])
+
+
+async def _generate_script(topic: str, num_scenes: int, language: str, style: str) -> dict:
     topic = " ".join(topic.split())
     if style not in STYLES:
         style = "storytelling"
@@ -567,18 +734,21 @@ async def generate_script(topic: str, num_scenes: int, language: str, style: str
     providers = [] if config.APP_MODE == "mock" else _providers()
     if not providers:
         res = mock_script(topic, num_scenes, language, style)
-        res["warning"] = ("Chưa có GEMINI_API_KEY / GROQ_API_KEY / CF_API_TOKEN trong .env → đang dùng kịch bản "
+        res["warning"] = ("Chưa có GROQ_API_KEY / GEMINI_API_KEY / CF_API_TOKEN trong .env → đang dùng kịch bản "
                           "MẪU (Mock).")
         return res
 
-    # Chuỗi dự phòng: Gemini -> Groq -> Cloudflare; nhà cung cấp nào lỗi / quá tải thì chuyển sang cái kế tiếp
+    # Chuỗi dự phòng: Groq -> Gemini -> Cloudflare; nhà cung cấp nào lỗi / quá tải thì chuyển sang cái kế tiếp
     failures = []
-    for _source, label, generate in providers:
+    for source, label, generate in providers:
+        started = time.monotonic()
         try:
             res = await _with_retries(generate, label, topic, num_scenes, language, style)
         except Exception as e:
             reason = "quá tải" if isinstance(e, GeminiOverloaded) else "thất bại"
             failures.append(f"{label} {reason} ({str(e)[:160]})")
+            if not isinstance(e, (GeminiOverloaded, ScriptValidationError)):  # lỗi chưa ghi theo từng model
+                _skip(source, str(e)[:160], started)
             continue
         if failures:
             res["warning"] = _join_warning(

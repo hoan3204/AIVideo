@@ -5,13 +5,27 @@ import { apiError } from './hooks/useTask'
 /*
  * Trạng thái đăng nhập dùng chung toàn app.
  * Dữ liệu làm việc trong localStorage (avs.*) gắn với người dùng: đăng nhập bằng tài khoản KHÁC -> xoá
- * để không lộ bản nháp/dự án của người trước. Phiên hết hạn rồi đăng nhập lại cùng tài khoản -> giữ nguyên.
+ * để không lộ bản nháp/dự án của người trước. Đăng nhập lại cùng tài khoản -> chỉ xoá dự án đang mở
+ * (giữ cấu hình giọng đọc, xuất video, model...). Tải lại trang khi vẫn đăng nhập -> giữ nguyên tất cả.
  */
 const AuthContext = createContext(null)
 const OWNER_KEY = 'avs.owner'
 
+// Trạng thái "dự án đang mở" — xoá mỗi lần đăng nhập để vào studio trống, không tự mở dự án cũ
+const SESSION_KEYS = ['avs.projectId', 'avs.loaded', 'avs.script', 'avs.scriptLink', 'avs.script.form']
+
+function resetSession() {
+  SESSION_KEYS.forEach((k) => localStorage.removeItem(k))
+  try {
+    const cfg = JSON.parse(localStorage.getItem('avs.batch.config'))
+    if (cfg) localStorage.setItem('avs.batch.config', JSON.stringify({ ...cfg, text: '' })) // giữ model/tỉ lệ, bỏ prompt
+  } catch {
+    localStorage.removeItem('avs.batch.config')
+  }
+}
+
 function claimWorkspace(userId) {
-  if (localStorage.getItem(OWNER_KEY) === String(userId)) return
+  if (localStorage.getItem(OWNER_KEY) === String(userId)) return resetSession()
   Object.keys(localStorage)
     .filter((k) => k.startsWith('avs.') && k !== 'avs.token')
     .forEach((k) => localStorage.removeItem(k))
