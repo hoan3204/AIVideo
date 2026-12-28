@@ -344,6 +344,7 @@ function Studio({ isAdmin }) {
                 config={config}
                 setConfig={setConfig}
                 running={running}
+                usageKey={finishedAt}
                 onStart={handleStart}
                 onStop={stop}
               />

@@ -80,6 +80,7 @@ class VoiceRequest(BaseModel):
     voice: str = "vi-VN-HoaiMyNeural"
     rate: int = Field(0, ge=-50, le=50)
     concurrency: int = Field(3, ge=1, le=8)
+    trim_silence: bool = True  # cắt khoảng lặng ngay sau khi đọc từng cảnh
 
     @field_validator("voice")
     @classmethod

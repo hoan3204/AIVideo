@@ -23,7 +23,8 @@ const rowsFromDetail = (d) => d.scenes.map((s) => ({ index: s.index, text: s.nar
 
 export default function VoicePanel({ picker, projectId, onCreated, scriptNarrations, active, onChanged }) {
   const [voices, setVoices] = useState(FALLBACK_VOICES)
-  const [cfg, setCfg] = usePersistentState('avs.voice.cfg', { voice: 'vi-VN-HoaiMyNeural', rate: 0, concurrency: 3 })
+  const [cfg, setCfg] = usePersistentState('avs.voice.cfg', { voice: 'vi-VN-HoaiMyNeural', rate: 0, concurrency: 3, trimSilence: true })
+  const trimSilence = cfg.trimSilence !== false // cấu hình lưu từ bản cũ chưa có mục này -> mặc định bật
   const [savedDetail, setDetail] = useState(null)
   const detail = savedDetail?.project_id === projectId ? savedDetail : null
   const [rows, setRows] = useState([])
@@ -125,7 +126,7 @@ export default function VoicePanel({ picker, projectId, onCreated, scriptNarrati
   const run = async () => {
     const data = await task.start(
       '/api/voice',
-      { project_id: projectId, items, voice: cfg.voice, rate: cfg.rate, concurrency: cfg.concurrency },
+      { project_id: projectId, items, voice: cfg.voice, rate: cfg.rate, concurrency: cfg.concurrency, trim_silence: trimSilence },
       items.map((it) => ({ index: it.index, status: STATUS.pending, progress: 0 })),
     )
     if (data) {
@@ -187,6 +188,20 @@ export default function VoicePanel({ picker, projectId, onCreated, scriptNarrati
             onChange={set('rate')}
             disabled={task.running}
           />
+
+          <label className={`flex items-start gap-2 ${task.running ? 'opacity-60' : ''}`}>
+            <input
+              type="checkbox"
+              checked={trimSilence}
+              disabled={task.running}
+              onChange={() => set('trimSilence')(!trimSilence)}
+              className="mt-1"
+            />
+            <span>
+              Cắt khoảng lặng
+              <span className="hint block">Ngừng giữa các câu tối đa 0,25 giây, đầu và cuối mỗi cảnh 0,1 giây. Không đổi tốc độ đọc.</span>
+            </span>
+          </label>
 
           <RangeField
             label="Số cảnh chạy cùng lúc"

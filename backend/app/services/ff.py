@@ -61,6 +61,18 @@ def detect_silences(path: Path, noise_db: float = -42, min_seconds: float = 0.08
     return out
 
 
+def silenceremove_filter(gap: float, edge: float, noise_db: float, window: float = 0.02) -> str:
+    """Chuỗi -af rút mọi khoảng lặng giữa câu còn tối đa `gap` giây, đầu/cuối còn `edge` giây.
+
+    Ở FFmpeg >= 7, phần lặng giữ lại = stop_duration + stop_silence (+ ~1 cửa sổ RMS) -> đặt stop_silence=0
+    và stop_duration = gap - window. Đuôi file: đảo ngược rồi cắt như phần đầu (stop_* không cắt sát được 0,1s).
+    """
+    start = f"start_periods=1:start_threshold={noise_db}dB:start_silence={edge}:window={window}"
+    stop = (f"stop_periods=-1:stop_threshold={noise_db}dB:stop_duration={max(0.0, gap - window):.3f}"
+            f":stop_silence=0")
+    return f"silenceremove={start}:{stop},areverse,silenceremove={start},areverse"
+
+
 def probe_video_size(path: Path) -> tuple[int, int] | None:
     p = subprocess.run(
         [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(path)],

@@ -19,7 +19,7 @@ const IDEAS = [
   'Câu chuyện về chú mèo đi lạc tìm đường về nhà giữa thành phố lớn',
 ]
 
-// Nguồn sinh kịch bản (backend: Gemini -> Groq -> Cloudflare -> Mock; "import" = dán JSON tự viết)
+// Nguồn sinh kịch bản (backend: Groq -> Gemini -> Cloudflare -> Mock; "import" = dán JSON tự viết)
 const SOURCE_LABEL = {
   gemini: 'Gemini',
   groq: 'Groq',

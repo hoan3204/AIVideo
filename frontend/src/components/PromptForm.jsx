@@ -1,9 +1,11 @@
-import { useId } from 'react'
+import { useEffect, useId, useState } from 'react'
+import { api } from '../api'
 import { parsePrompts } from '../hooks/useJobRunner'
 
 export const MODELS = {
   image: [
     { id: 'cf-flux-schnell', label: 'FLUX.1 Schnell (Cloudflare)' },
+    { id: 'hf-space-flux', label: 'FLUX.1 Schnell (Hugging Face Space · miễn phí)' },
     { id: 'flux-schnell', label: 'FLUX.1 Schnell (Hugging Face)' },
     { id: 'mock-image', label: 'Ảnh giả lập (không cần API key)' },
     { id: 'flux-pro', label: 'FLUX Pro (Pollinations)' },
@@ -58,7 +60,40 @@ export function RangeField({ label, value, display = value, onChange, ...props }
   )
 }
 
-export default function PromptForm({ picker, config, setConfig, running, onStart, onStop }) {
+/** Số neuron Cloudflare đã dùng hôm nay (ước lượng), tải lại khi một lô chạy xong. */
+function CloudflareUsage({ refreshKey }) {
+  const [u, setU] = useState(null)
+  useEffect(() => {
+    let alive = true
+    api('/api/usage/cloudflare')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => alive && setU(d))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [refreshKey])
+  if (!u || !u.configured) return null
+  const pct = Math.min(100, (u.used / u.limit) * 100)
+  const full = u.exhausted || u.used + u.per_image > u.limit
+  const reset = new Date(u.reset_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+  return (
+    <div className="mt-1.5">
+      <div className="hint flex justify-between tabular-nums">
+        <span>Cloudflare hôm nay: {Math.round(u.used).toLocaleString('vi-VN')} / {u.limit.toLocaleString('vi-VN')} neuron</span>
+        <span>{u.images} ảnh</span>
+      </div>
+      <div className="h-1.5 bg-neutral-200 rounded overflow-hidden mt-0.5">
+        <div className={`h-full ${full ? 'bg-red-500' : pct > 75 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${pct}%` }} />
+      </div>
+      <p className="hint mt-0.5">
+        {full ? 'Đã đạt ngưỡng — các ảnh tiếp theo chạy qua Hugging Face Space. ' : ''}Reset lúc {reset}.
+      </p>
+    </div>
+  )
+}
+
+export default function PromptForm({ picker, config, setConfig, running, onStart, onStop, usageKey }) {
   const prompts = parsePrompts(config.text)
   const set = (k) => (v) => setConfig((c) => ({ ...c, [k]: v }))
 
@@ -115,6 +150,7 @@ export default function PromptForm({ picker, config, setConfig, running, onStart
               </option>
             ))}
           </select>
+          {config.model === 'cf-flux-schnell' && <CloudflareUsage refreshKey={`${usageKey}-${running}`} />}
         </label>
 
         <RadioGroup

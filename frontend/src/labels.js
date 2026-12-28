@@ -3,6 +3,7 @@
 const MODEL = {
   'cf-flux-schnell': 'FLUX Schnell',
   'flux-schnell': 'FLUX Schnell',
+  'hf-space-flux': 'FLUX Schnell (HF Space)',
   'flux-pro': 'FLUX Pro',
   imagen: 'Google Imagen',
   sdxl: 'Stable Diffusion XL',

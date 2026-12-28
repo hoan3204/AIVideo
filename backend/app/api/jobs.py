@@ -7,6 +7,7 @@ from starlette.websockets import WebSocketState
 from app.api.deps import check_quota, current_user, get_own_job, has_running_task, user_from_token
 from app.api.schemas import JobRequest
 from app.core import config
+from app.services import cf_usage
 from app.services.jobs import manager
 from app.stores import project_store
 from app.stores.user_store import CurrentUser
@@ -35,6 +36,12 @@ async def list_jobs(user: CurrentUser = Depends(current_user)):
          "model": getattr(j, "model", None), "scenes": len(j.scenes), "created_at": j.created_at}
         for j in reversed(manager.jobs.values()) if user.is_admin or j.user_id == user.id
     ]
+
+
+@router.get("/api/usage/cloudflare")
+async def cloudflare_usage(user: CurrentUser = Depends(current_user)):
+    """Số neuron Cloudflare (ước lượng) đã dùng hôm nay — reset 7h sáng giờ VN."""
+    return {**cf_usage.snapshot(), "configured": bool(config.CF_ACCOUNT_ID and config.CF_API_TOKEN)}
 
 
 @router.get("/api/jobs/{job_id}")

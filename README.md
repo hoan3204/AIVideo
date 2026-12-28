@@ -20,7 +20,7 @@ Mục lục:
 
 | Nhóm | Chức năng |
 |---|---|
-| **Kịch bản AI** | Sinh kịch bản N cảnh bằng Google Gemini (6 phong cách, tiếng Việt và tiếng Anh). Mỗi cảnh gồm lời thoại và prompt hình ảnh. Có model dự phòng khi model chính lỗi 404/429/503, và tự dùng kịch bản mẫu khi không có API key. |
+| **Kịch bản AI** | Sinh kịch bản ngắn (khoảng 150 chữ) gồm N cảnh bằng Groq, tự chuyển sang Gemini Flash-Lite khi Groq lỗi (6 phong cách, tiếng Việt và tiếng Anh). Mỗi cảnh gồm lời thoại và prompt hình ảnh. Có model dự phòng khi model chính lỗi 404/429/503, và tự dùng kịch bản mẫu khi không có API key. |
 | **Ảnh / video hàng loạt** | Tạo song song nhiều cảnh (giới hạn số luồng bằng `asyncio.Semaphore`). Nhà cung cấp: Cloudflare Workers AI & Hugging Face FLUX.1-schnell, Pollinations, Google Imagen; video qua Fal.ai và Replicate (Veo, Kling, Hailuo). Khi hết credit thì tự chuyển nhà cung cấp. |
 | **Giọng đọc** | Text-to-speech bằng edge-tts (giọng Việt và Anh, chỉnh được tốc độ). Tạo phụ đề SRT khớp từng từ dựa trên word-boundary. |
 | **Hậu kỳ** | Dùng FFmpeg ghép ảnh/video với audio. Có hiệu ứng chuyển động Ken Burns, phụ đề burn-in, xuất 16:9 hoặc 9:16, và kèm file SRT tổng. |
@@ -64,7 +64,7 @@ backend/
 │   │   └── task_store.py   #   nhật ký tác vụ, hạn mức, thống kê
 │   ├── services/           # Nghiệp vụ
 │   │   ├── jobs.py         #   BaseTask / JobManager: tác vụ nền song song + sự kiện realtime
-│   │   ├── script_ai.py    #   kịch bản Gemini
+│   │   ├── script_ai.py    #   kịch bản Groq → Gemini
 │   │   ├── providers.py    #   nhà cung cấp ảnh/video AI
 │   │   ├── voice.py        #   edge-tts + phụ đề
 │   │   ├── render.py       #   ghép video
@@ -292,7 +292,8 @@ Xem đầy đủ trong `backend/.env.example`. Các nhóm chính:
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `APP_MODE` | `auto` | `auto` / `mock` / `real` |
-| `GEMINI_API_KEY` | — | Kịch bản Gemini và ảnh Imagen |
+| `GROQ_API_KEY` | — | Kịch bản AI (nhà cung cấp mặc định) |
+| `GEMINI_API_KEY` | — | Kịch bản dự phòng (Gemini Flash-Lite) và ảnh Imagen |
 | `CF_ACCOUNT_ID`, `CF_API_TOKEN` | — | Ảnh FLUX.1-schnell qua Cloudflare Workers AI (model mặc định) |
 | `HF_TOKEN` | — | Ảnh FLUX.1-schnell qua Hugging Face |
 | `FAL_KEY` / `REPLICATE_API_TOKEN` | — | Video AI |
